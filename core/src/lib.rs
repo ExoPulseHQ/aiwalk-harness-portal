@@ -776,6 +776,12 @@ pub fn ssh_args(args: &[String]) -> Result<(Vec<String>, String, Vec<String>), S
 
 /// What the SSH button runs in a terminal: this app's own `ssh` subcommand, so the certificate is fetched in there
 /// and the same line works again later.
+/// A machine reached only through another (vault rules `via`, the HPC through minerva): a terminal on the jump machine
+/// that goes on with `ssh -t <host>`, the alias the jump machine's ~/.ssh/config gives it.
+pub fn ssh_via_argv(app: &str, user: &str, tunnel: &str, host: &str) -> Vec<String> {
+    vec![app.into(), "ssh".into(), format!("{user}@{tunnel}"), "ssh".into(), "-t".into(), host.into()]
+}
+
 pub fn ssh_argv(app: &str, user: &str, tunnel: &str) -> Vec<String> {
     // --session: the button opens the person's lasting session on the machine, not a shell that dies with the window
     vec![app.into(), "ssh".into(), "--session".into(), format!("{user}@{tunnel}")]
@@ -966,6 +972,7 @@ mod tests {
         let c = super::session_command("eddLai");
         assert!(c.contains("exo-term attach eddLai;") && c.starts_with("sh -c '") && c.ends_with("-l'"));
         assert_eq!(super::ssh_argv("/app", "ntk", "ssh-otter.example.org"), ["/app", "ssh", "--session", "ntk@ssh-otter.example.org"]);
+        assert_eq!(super::ssh_via_argv("/app", "ops", "ssh-owl.example.org", "rooster"), ["/app", "ssh", "ops@ssh-owl.example.org", "ssh", "-t", "rooster"]);
         assert!(super::cmd_quote("a\nb").is_err());
         assert_eq!(super::cmd_quote("%PATH%").unwrap(), "\"%%PATH%%\"");
     }

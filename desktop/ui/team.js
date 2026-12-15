@@ -780,14 +780,16 @@ function machinesSection(machines, org, user, guest) {
     }
     // a machine with its own tunnel can be reached by ssh: members as the account the vault's rules name (else ntk),
     // a guest as the account its desktops run as, once known
-    if (m.tunnel && !m.via) {
-      sshAcct[m.host] = m.user || (guest ? null : "ntk");
+    // a machine behind another (the HPC behind minerva): the jump machine's terminal, going on with ssh -t <host>
+    const jump = m.via && byHost[m.via], door = m.tunnel && !m.via ? m : jump && jump.tunnel && !guest ? jump : null;
+    if (door) {
+      sshAcct[m.host] = door.user || (guest ? null : "ntk");
       sshRows[m.host] = el("div", "spec hw"); sshRows[m.host].hidden = true;
       if (canOpenTerminal()) {
         const b = sshBtns[m.host] = iconButton("square-terminal", "", "small ghost", true); b.hidden = true;
         b.onclick = async e => {
           e.stopPropagation(); sshFail[m.host] = null;
-          try { toast(await working(b, "", () => invoke("open_ssh", { tunnel: m.tunnel, user: sshAcct[m.host] }))); }
+          try { toast(await working(b, "", () => invoke("open_ssh", { tunnel: door.tunnel, user: sshAcct[m.host], onward: door === m ? null : m.host }))); }
           catch (err) { sshFail[m.host] = String(err); }
           paintSsh(m.host);
         };
@@ -847,11 +849,11 @@ function machinesSection(machines, org, user, guest) {
     r.hidden = !reach;
     if (b) {
       b.hidden = !reach || !acct;
-      if (acct) { const words = `Open your session on ${host}: it keeps running when the window closes`; b.setAttribute("aria-label", words); b.dataset.tip = words; }
+      if (acct) { const via = byHost[host] && byHost[host].via, words = via ? `Open a terminal on ${host} through ${via}` : `Open your session on ${host}: it keeps running when the window closes`; b.setAttribute("aria-label", words); b.dataset.tip = words; }
     }
     if (!reach) return;
     // the copied command opens the person's lasting session too; plain ssh stays for those who set up connections
-    const line = `aiwalk-setup ssh --session ${acct || "ACCOUNT"}@${host}`;
+    const m = byHost[host], line = m.via ? `aiwalk-setup ssh ${acct || "ACCOUNT"}@${m.via} ssh -t ${host}` : `aiwalk-setup ssh --session ${acct || "ACCOUNT"}@${host}`;
     const k = el("span", "k"), v = el("div"), copy = iconButton("copy", `Copy the ssh command for ${host}`, "small ghost", true);
     k.append(icon("square-terminal"), el("span", "sr", "SSH")); k.dataset.tip = "SSH";
     copy.style.marginLeft = "8px";
