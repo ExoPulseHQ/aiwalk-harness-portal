@@ -217,6 +217,8 @@ pub struct Machine {
     pub via: Option<String>,
     /// Everyone uses their own account there (an outside service), not a shared repo account.
     pub personal: bool,
+    /// vault rules `hidden`: no row of its own on the machines page (a jump machine such as minerva); still checked
+    pub hidden: bool,
     /// The machine's Cloudflare Tunnel hostname, once its tunnel exists; members connect only through it.
     pub tunnel: Option<String>,
     /// The machine's sshd accepts the short-lived certificates its Cloudflare Access application signs (hosts/ssh-cert.sh
@@ -239,13 +241,20 @@ pub fn machines(rules_json: &str) -> Vec<Machine> {
         let sometimes = h["power"] == "sometimes";
         let via = h["via"].as_str().map(String::from);
         let personal = h["personal"].as_bool().unwrap_or(false);
+        let hidden = h["hidden"].as_bool().unwrap_or(false);
         let tunnel = h["tunnel"].as_str().filter(|t| !t.is_empty()).map(String::from);
         let cert = h["cert"].as_bool().unwrap_or(false);
         let user = h["account"].as_str().filter(|a| account_ok(a)).unwrap_or("ntk").to_string();
-        h["repos"].as_object().into_iter().flatten().map(move |(repo, acct)| Machine {
+        // a machine that carries no repo (minerva, the jump to the HPC) still comes once, with repo "", so the machines
+        // reached through it know its tunnel and account
+        let repos: Vec<(String, Value)> = match h["repos"].as_object() {
+            Some(r) if !r.is_empty() => r.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            _ => vec![(String::new(), Value::Null)],
+        };
+        repos.into_iter().map(move |(repo, acct)| Machine {
             host: host.clone(), repo: repo.clone(), account: acct.as_str().unwrap_or_default().to_string(), user: user.clone(), ready,
-            note: note.clone(), sometimes, via: via.clone(), personal, tunnel: tunnel.clone(), cert,
-            teams: by_repo[repo].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect(),
+            note: note.clone(), sometimes, via: via.clone(), personal, hidden, tunnel: tunnel.clone(), cert,
+            teams: by_repo[&repo].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(String::from)).collect(),
         })
     }).collect()
 }
