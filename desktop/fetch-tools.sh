@@ -21,6 +21,8 @@ if [ "$target" = windows-amd64 ]; then
   zip=MinGit-$MINGIT-64-bit.zip
   curl -fsSL -o "$tmp/$zip" "https://github.com/git-for-windows/git/releases/download/v$MINGIT.windows.1/$zip"
   echo "$MINGIT_SHA  $tmp/$zip" | sha256sum -c -
-  mkdir -p tools/git && unzip -q "$tmp/$zip" -d tools/git
+  mkdir -p tools/git
+  # the Windows runner image dropped unzip from Git Bash (v0.3.54 release); 7-Zip is on it
+  if command -v unzip >/dev/null; then unzip -q "$tmp/$zip" -d tools/git; else 7z x -y -otools/git "$tmp/$zip" >/dev/null; fi
 fi
 du -sh tools
