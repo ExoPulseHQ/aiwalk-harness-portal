@@ -3,7 +3,7 @@
 # Debian (aarch64 Linux) with a plain cross compiler.
 [package]
 name = "aiwalk-sealed-vm"
-version = "0.3.53"
+version = "0.3.54"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false

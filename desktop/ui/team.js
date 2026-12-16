@@ -736,9 +736,11 @@ function machinesSection(machines, org, user, guest) {
   sec.append(head);
   const hosts = [...new Map(machines.map(m => [m.host, m])).values()];
   const byHost = Object.fromEntries(hosts.map(m => [m.host, m]));
+  // vault rules `hidden`: no row of its own (minerva, the way to the HPC), still checked for the machines behind it
+  const listed = hosts.filter(m => !m.hidden);
   // owners: the people let in by email (interns), read once for all machines
   const guests = org && (org.people[user] || {}).grants === null ? machineGuests(org.org, hosts.map(m => m.host), Object.keys(org.people).filter(l => !org.people[l].outside)) : null;
-  const carries = h => machines.filter(m => m.host === h).map(m => m.repo).join(", ");
+  const carries = h => machines.filter(m => m.host === h && m.repo).map(m => m.repo).join(", ");
   const list = el("div", "list"), pills = {}, meters = {}, specs = {}, signIns = {}, blocks = {};
   // ssh per machine: the heading's button (only where this computer can start a terminal), the copyable line in the
   // opened card, the account, and why the last button press failed
@@ -747,7 +749,9 @@ function machinesSection(machines, org, user, guest) {
   const live = new Set();   // machines whose status page answered: signed in and reachable, whatever an older check said
   let lastState = null;
   const look = {}, diskLow = {};   // per host: what its state chip says, and a disk running out (for the opening strip)
-  hosts.forEach(m => {
+  // the hidden ones still get detached parts, so the status and checks can paint them like any other
+  hosts.filter(m => !listed.includes(m)).forEach(m => { pills[m.host] = el("span"); meters[m.host] = el("span"); specs[m.host] = el("div"); look[m.host] = "checking"; });
+  listed.forEach(m => {
     const p = el("span", "perm checking"); p.append(el("span", "spinner"));
     pills[m.host] = p; look[m.host] = "checking";
     const right = [];
@@ -780,14 +784,16 @@ function machinesSection(machines, org, user, guest) {
     }
     // a machine with its own tunnel can be reached by ssh: members as the account the vault's rules name (else ntk),
     // a guest as the account its desktops run as, once known
-    if (m.tunnel && !m.via) {
-      sshAcct[m.host] = m.user || (guest ? null : "ntk");
+    // a machine behind another (the HPC behind minerva): the jump machine's terminal, going on with ssh -t <host>
+    const jump = m.via && byHost[m.via], door = m.tunnel && !m.via ? m : jump && jump.tunnel && !guest ? jump : null;
+    if (door) {
+      sshAcct[m.host] = door.user || (guest ? null : "ntk");
       sshRows[m.host] = el("div", "spec hw"); sshRows[m.host].hidden = true;
       if (canOpenTerminal()) {
         const b = sshBtns[m.host] = iconButton("square-terminal", "", "small ghost", true); b.hidden = true;
         b.onclick = async e => {
           e.stopPropagation(); sshFail[m.host] = null;
-          try { toast(await working(b, "", () => invoke("open_ssh", { tunnel: m.tunnel, user: sshAcct[m.host] }))); }
+          try { toast(await working(b, "", () => invoke("open_ssh", { tunnel: door.tunnel, user: sshAcct[m.host], onward: door === m ? null : m.host }))); }
           catch (err) { sshFail[m.host] = String(err); }
           paintSsh(m.host);
         };
@@ -847,11 +853,11 @@ function machinesSection(machines, org, user, guest) {
     r.hidden = !reach;
     if (b) {
       b.hidden = !reach || !acct;
-      if (acct) { const words = `Open your session on ${host}: it keeps running when the window closes`; b.setAttribute("aria-label", words); b.dataset.tip = words; }
+      if (acct) { const via = byHost[host] && byHost[host].via, words = via ? `Open a terminal on ${host} through ${via}` : `Open your session on ${host}: it keeps running when the window closes`; b.setAttribute("aria-label", words); b.dataset.tip = words; }
     }
     if (!reach) return;
     // the copied command opens the person's lasting session too; plain ssh stays for those who set up connections
-    const line = `aiwalk-setup ssh --session ${acct || "ACCOUNT"}@${host}`;
+    const m = byHost[host], line = m.via ? `aiwalk-setup ssh ${acct || "ACCOUNT"}@${m.via} ssh -t ${host}` : `aiwalk-setup ssh --session ${acct || "ACCOUNT"}@${host}`;
     const k = el("span", "k"), v = el("div"), copy = iconButton("copy", `Copy the ssh command for ${host}`, "small ghost", true);
     k.append(icon("square-terminal"), el("span", "sr", "SSH")); k.dataset.tip = "SSH";
     copy.style.marginLeft = "8px";
@@ -2119,7 +2125,7 @@ function prSection(org, user, machines) {
   const list = el("div", "list");
   sec.append(list);
   const owner = (org.people[user] || {}).grants === null;
-  const repos = [...new Set(machines.map(m => m.repo))];
+  const repos = [...new Set(machines.map(m => m.repo).filter(Boolean))];
   // the vault's own repos are the documents, shown in the tree above: everything else in the organisation is code
   const docs = [];
   const walk = t => { if (t.repo) docs.push(t.repo); (t.children || []).forEach(walk); };
@@ -2668,6 +2674,8 @@ function whoCanConnect(host, machines, org, user, guestsP) {
   const rule = connectRule(host, machines, org);
   const { teamsFor, team, via } = rule;
   const extraSlug = `machine-${host}`;
+  // a machine reached through another has no Access application of its own: the jump's lets guests in and keeps people out
+  const gate = (machines.find(m => m.host === host) || {}).via || host;
   // why people may connect, said once behind the label's info mark; the line's group labels say who
   const why = `Members of ${teamsFor.join(", ")} can connect, and anyone an owner adds by hand.`;
   const HAND = "added by hand", GUEST = "by email", OUT = "kept out";
@@ -2692,7 +2700,7 @@ function whoCanConnect(host, machines, org, user, guestsP) {
     // a member who is here through a team cannot be taken off this one machine by the team; they are kept out by
     // name instead (Cloudflare's exclude list), shown apart, and let back in from there. Not oneself: an owner who
     // kept themselves out would need another owner to undo it.
-    const out = new Set((g.blocked || {})[host] || []);
+    const out = new Set((g.blocked || {})[gate] || []);
     const keepOut = l => ({ tip: `Keep ${l} out of ${host}`, run: async b => {
       if (await ask(`Keep ${l} out of ${host}?`, `${l} stays on their teams and on every other machine. Their Cloudflare sign-in is ended everywhere at once; they sign in again for the machines they keep.`, [["cancel", "Cancel"], ["go", "Keep out", true]]) === "go") block(l, true, b);
     } });
@@ -2704,7 +2712,7 @@ function whoCanConnect(host, machines, org, user, guestsP) {
             rm: extra.has(l) ? { tip: `Remove ${l}'s ${via(l).length ? "extra " : ""}access to ${host}`, run: b => change(l, false, b) }
               : g.cf && l !== user ? keepOut(l) : null });
     // people let in by email: the address is all Cloudflare knows, so it is what the chip shows
-    (g.guests[host] || []).forEach(e => people.push({ login: e.length > 26 ? `${e.slice(0, 25)}…` : e, name: e, why: [GUEST],
+    (g.guests[gate] || []).forEach(e => people.push({ login: e.length > 26 ? `${e.slice(0, 25)}…` : e, name: e, why: [GUEST],
       rm: { tip: `Remove ${e}'s access to ${host}`, run: async b => {
         if (await ask(`Take ${e} out of ${host}?`, "Their Cloudflare sign-in is ended on every machine at once; they sign in again for the ones they keep.", [["cancel", "Cancel"], ["go", "Take out", true]]) === "go") changeGuest(e, false, b);
       } } }));
@@ -2730,9 +2738,9 @@ function whoCanConnect(host, machines, org, user, guestsP) {
   };
   async function block(login, add, ctl) {
     try {
-      toast(await working(ctl, add ? "Keeping out" : "Letting in", () => invoke("machine_block", { host, login, add })));
-      const now = ((g.blocked || {})[host] || []).filter(x => x !== login);
-      g.blocked = { ...(g.blocked || {}), [host]: add ? [...now, login] : now };
+      toast(await working(ctl, add ? "Keeping out" : "Letting in", () => invoke("machine_block", { host: gate, login, add })));
+      const now = ((g.blocked || {})[gate] || []).filter(x => x !== login);
+      g.blocked = { ...(g.blocked || {}), [gate]: add ? [...now, login] : now };
     } catch (e) { toast(`Could not change ${host}: ${e}`); }
     paint();
   }
@@ -2748,9 +2756,9 @@ function whoCanConnect(host, machines, org, user, guestsP) {
   async function changeGuest(email, add, ctl) {
     let done = false;
     try {
-      toast(await working(ctl, add ? "Adding" : "Removing", () => invoke("machine_guest", { host, email, add })));
-      const e = email.trim().toLowerCase(), now = (g.guests[host] || []).filter(x => x !== e);
-      g.guests[host] = add ? [...now, e] : now;
+      toast(await working(ctl, add ? "Adding" : "Removing", () => invoke("machine_guest", { host: gate, email, add })));
+      const e = email.trim().toLowerCase(), now = (g.guests[gate] || []).filter(x => x !== e);
+      g.guests[gate] = add ? [...now, e] : now;
       done = true;
     } catch (e) { toast(`Could not change ${host}: ${e}`); }
     paint();
@@ -2769,10 +2777,10 @@ function whoCanConnect(host, machines, org, user, guestsP) {
       internsNow = [...internsNow, { login: who.login, repos: [] }];
     }
     rememberGuest(who.email, who.login);
-    try { toast(await invoke("machine_guest", { host, email: who.email, add: true })); }
+    try { toast(await invoke("machine_guest", { host: gate, email: who.email, add: true })); }
     catch (e) { toast(`${known ? "" : `Invited ${who.login}, but step 2 of 2 failed: `}could not let them in to ${host}: ${e}`); return paint(); }
     const e = who.email.trim().toLowerCase();
-    g.guests[host] = [...(g.guests[host] || []).filter(x => x !== e), e];
+    g.guests[gate] = [...(g.guests[gate] || []).filter(x => x !== e), e];
     paint();
     tellGuest(who.login, host);
   }

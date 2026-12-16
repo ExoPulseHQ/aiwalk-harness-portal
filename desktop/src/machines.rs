@@ -380,11 +380,14 @@ fn exo_command(args: &[String]) -> String {
 /// fetched in there and the person can run the same line again later. Err with a sentence when no terminal program
 /// is found; the page then shows the line to copy.
 #[tauri::command(async)]
-pub fn open_ssh(tunnel: String, user: String) -> Result<String, String> {
+pub fn open_ssh(tunnel: String, user: String, onward: Option<String>) -> Result<String, String> {
     let (_, tunnel) = exo_core::ssh_destination(&format!("{user}@{tunnel}"), crate::access::zone())?;
     let app = app().ok_or("This app's own path cannot be used by ssh")?;
-    launch(&exo_core::ssh_argv(&app, &user, &tunnel))?;
-    Ok(format!("A terminal opened on {}", tunnel.trim_start_matches("ssh-").split('.').next().unwrap_or(&tunnel)))
+    // onward: a machine behind this one (the HPC behind minerva), by the alias this one's ssh config gives it
+    let onward = onward.filter(|h| !h.is_empty() && h.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)));
+    launch(&match &onward { Some(h) => exo_core::ssh_via_argv(&app, &user, &tunnel, h), None => exo_core::ssh_argv(&app, &user, &tunnel) })?;
+    let name = onward.unwrap_or_else(|| tunnel.trim_start_matches("ssh-").split('.').next().unwrap_or(&tunnel).to_string());
+    Ok(format!("A terminal opened on {name}"))
 }
 
 /// Linux: the first terminal program found (exo_core::linux_terminals), the command as separate arguments.

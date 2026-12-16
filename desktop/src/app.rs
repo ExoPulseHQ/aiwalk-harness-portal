@@ -724,7 +724,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--open-ssh") {
         let a: Vec<String> = std::env::args().skip(2).collect();
         let (Some(t), Some(u)) = (a.first(), a.get(1)) else { eprintln!("--open-ssh <tunnel> <user>"); std::process::exit(2) };
-        match machines::open_ssh(t.clone(), u.clone()) { Ok(m) => println!("{m}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
+        match machines::open_ssh(t.clone(), u.clone(), None) { Ok(m) => println!("{m}"), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
         return;
     }
     if std::env::args().nth(1).as_deref() == Some("--reach") {
