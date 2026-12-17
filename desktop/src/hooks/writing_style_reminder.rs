@@ -5,7 +5,7 @@
 //! telling the agent to confirm the document type and parent log with the user; the same action again passes. The
 //! attempts are remembered as empty marker files in `<gettempdir>/exopulse_newdoc_ack/<md5("session:key")>`, the
 //! same names the Python uses, so a session denied by one implementation is let through by the other on the retry.
-//! (2) Summary, Slide, Report and primary-log files get the writing-style reminder; a .md without a type suffix is
+//! (2) Summary, Detail, Slide, Report and primary-log files get the writing-style reminder; a .md without a type suffix is
 //! classified from the vault's `System/vault_rules.json`, as the Obsidian plugin does.
 //!
 //! Patterns are the Python's, verbatim, run through `py_re`, which makes Python's `\s` and `$` mean the same in
@@ -486,7 +486,7 @@ fn hook(stdin: &[u8]) -> R<String> {
     let reminder = || fill(&super::text(&texts, "reminder"), &[("file", base)]);
     if re(r"_Report\.(md|html)$").is_match(base).unwrap_or(false) {
         parts.push(fill(&super::text(&texts, "report_reminder"), &[("file", base)]));
-    } else if [r"_Summary\.md$", r"_Slide\.(md|html)$", r"^_.+\.md$"].iter().any(|p| re(p).is_match(base).unwrap_or(false)) {
+    } else if [r"_Summary\.md$", r"_Detail\.md$", r"_Slide\.(md|html)$", r"^_.+\.md$"].iter().any(|p| re(p).is_match(base).unwrap_or(false)) {
         parts.push(reminder());
     } else if let Some((extra, summary)) = type_reminder(&texts, &fp, &cwd, tool, &ti, &session)? {
         parts.push(extra);
