@@ -483,6 +483,14 @@ fn hook(stdin: &[u8]) -> R<String> {
         if first_attempt(&abspath(&join(&cwd, &fp)), &session)? { return Ok(deny(&texts, &[base])) }
         parts.push(fill(&super::text(&texts, "new_doc_reminder"), &[("file", base)]));
     }
+    // ★ conclusion longer than three lines (120 characters shown, wikilinks counted by their display text): refused
+    if re(r"_(Summary|Detail|Report)\.(md|html)$").is_match(base).unwrap_or(false) {
+        let mut written = vec![or_str(&[ti.get("content"), ti.get("new_string")])?];
+        if let Some(es) = ti.get("edits").and_then(Value::as_array) { written.extend(es.iter().filter_map(|e| e.get("new_string").and_then(Value::as_str)).map(String::from)) }
+        if let Some(n) = written.iter().flat_map(|w| w.lines()).filter(|l| l.starts_with("> **★")).map(star_len).find(|&n| n > STAR_MAX) {
+            return Ok(exo_core::root_guard::deny_json(&fill(&super::text(&texts, "star_deny"), &[("file", base), ("n", &n.to_string())])) + "\n");
+        }
+    }
     let reminder = || fill(&super::text(&texts, "reminder"), &[("file", base)]);
     if re(r"_Report\.(md|html)$").is_match(base).unwrap_or(false) {
         parts.push(fill(&super::text(&texts, "report_reminder"), &[("file", base)]));
@@ -494,6 +502,15 @@ fn hook(stdin: &[u8]) -> R<String> {
     }
     if parts.is_empty() { return Ok(String::new()) }
     Ok(format!("{{\"hookSpecificOutput\": {{\"hookEventName\": \"PreToolUse\", \"additionalContext\": {}}}}}\n", py_json(&parts.join("\n\n"))))
+}
+
+/** Characters a ★ line may hold after its `> **★ 一句話結論**：` lead-in: three lines of about forty. */
+const STAR_MAX: usize = 120;
+/** Characters of a ★ line as shown: the lead-in up to the first colon dropped, `[[target|text]]` counted as text, `**` dropped. */
+fn star_len(line: &str) -> usize {
+    let body = line.split_once('：').map_or(line, |(_, b)| b);
+    let shown = re(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]").replace_all(body, "$1").replace("**", "");
+    shown.trim().chars().count()
 }
 
 fn deny(texts: &Value, names: &[&str]) -> String {
@@ -510,6 +527,31 @@ pub fn run(stdin: &[u8]) -> Out {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn star_length_counts_shown_text() {
+        assert_eq!(star_len("> **★ 一句話結論**：短句。"), 3);
+        assert_eq!(star_len("> **★ 一句話結論**：見 [[A_Summary|總覽]]。"), 5);
+        let long = format!("> **★ 一句話結論**：{}", "字".repeat(121));
+        assert!(star_len(&long) > STAR_MAX);
+    }
+
+    /// Cold start: the whole hook from a fresh stdin payload, Edit / Write / MultiEdit, as Claude Code sends them.
+    #[test]
+    fn star_over_limit_denied_cold() {
+        let long = format!("> **★ 一句話結論**：{}", "字".repeat(130));
+        let short = "> **★ 一句話結論**：短結論。";
+        let call = |tool: &str, input: serde_json::Value| {
+            let p = serde_json::json!({"hook_event_name":"PreToolUse","session_id":"cold","cwd":"/tmp","tool_name":tool,"tool_input":input});
+            run(p.to_string().as_bytes()).stdout
+        };
+        let f = "/tmp/vault/A_SL_Detail.md";
+        assert!(call("Edit", serde_json::json!({"file_path":f,"old_string":"x","new_string":long})).contains("\"deny\""));
+        assert!(call("Write", serde_json::json!({"file_path":"/tmp/vault/B_Summary.md","content":format!("a\n{long}\n")})).contains("\"deny\""));
+        assert!(call("MultiEdit", serde_json::json!({"file_path":f,"edits":[{"old_string":"x","new_string":long}]})).contains("\"deny\""));
+        assert!(!call("Edit", serde_json::json!({"file_path":f,"old_string":"x","new_string":short})).contains("\"deny\""));
+        assert!(!call("Edit", serde_json::json!({"file_path":"/tmp/vault/notes.md","old_string":"x","new_string":long})).contains("\"deny\""));
+    }
 
     #[test]
     fn md5_matches_hashlib() {
