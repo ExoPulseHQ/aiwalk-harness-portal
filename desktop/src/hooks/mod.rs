@@ -18,6 +18,7 @@ mod new_repo_worktree_check;
 mod primary_log_reminder;
 mod pet_waiting;
 mod skill_usage;
+mod train_watch;
 
 use serde_json::Value;
 use std::io::Read;
@@ -62,6 +63,8 @@ pub fn text(texts: &Value, key: &str) -> String { texts[key].as_str().unwrap_or_
 /// Claude Code shows instead of running the tool blind.
 pub fn main(args: &[String]) -> i32 {
     let Some(name) = args.first().map(String::as_str) else { eprintln!("usage: aiwalk-setup hook <name>"); return 2 };
+    // the detached half of train_watch: no stdin, never fails
+    if name == "train_watch" && args.get(1).map(String::as_str) == Some("--refresh") { return train_watch::refresh(&args[2..]); }
     let mut stdin = vec![];
     let _ = std::io::stdin().read_to_end(&mut stdin);
     let stdin = as_bash(stdin);
@@ -78,6 +81,7 @@ pub fn main(args: &[String]) -> i32 {
         "biz_neutral_reminder" => biz_neutral_reminder::run(&stdin),
         "pet_waiting" => pet_waiting::run(&stdin),
         "skill_usage" => skill_usage::run(&stdin),
+        "train_watch" => train_watch::run(&stdin),
         _ => { eprintln!("aiwalk-setup hook: no hook called {name}"); return 2 }
     };
     #[allow(unreachable_code)]
@@ -94,7 +98,7 @@ fn as_bash(stdin: Vec<u8>) -> Vec<u8> {
 }
 
 /// The hooks this build runs, for `--can` and for whoever writes the vault's settings.json.
-pub const NAMES: &[&str] = &["root-only-guard", "file_location_reminder", "skills_registry_reminder", "slide_layout_reminder", "training_run_reminder", "writing_style_reminder", "git_discipline_reminder", "new_repo_worktree_check", "primary_log_reminder", "biz_neutral_reminder", "pet_waiting", "skill_usage"];
+pub const NAMES: &[&str] = &["root-only-guard", "file_location_reminder", "skills_registry_reminder", "slide_layout_reminder", "training_run_reminder", "writing_style_reminder", "git_discipline_reminder", "new_repo_worktree_check", "primary_log_reminder", "biz_neutral_reminder", "pet_waiting", "skill_usage", "train_watch"];
 
 #[cfg(test)]
 mod powershell {

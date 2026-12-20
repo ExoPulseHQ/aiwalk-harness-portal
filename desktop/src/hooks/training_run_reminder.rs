@@ -52,10 +52,18 @@ fn raw_launch(scan: &str, hosts: &[String]) -> Option<(String, String)> {
 }
 
 /// Why this command is denied, or None.
-pub fn gate(cmd: &str, hosts: &[String], t: &Value) -> Option<String> {
+/// `who` gives (gh login, session id) and is asked only when the command is denied (the login is a network call).
+pub fn gate(cmd: &str, hosts: &[String], t: &Value, who: &dyn Fn() -> (String, String)) -> Option<String> {
     if cmd.contains("EXO_RAW=1") { return None }
     let (host, dest) = raw_launch(&strip_msg(cmd), hosts)?;
-    Some(fill(&text(t, "deny_raw_launch"), &[("host", &host), ("dest", &dest)]))
+    let (by, session) = who();
+    Some(fill(&text(t, "deny_raw_launch"), &[("host", &host), ("dest", &dest), ("by", &by), ("session", &session)]))
+}
+
+/// An `exo train launch` that does not say which session started it.
+fn lacks_session(cmd: &str) -> bool {
+    let scan = strip_msg(cmd);
+    py_re(r"\bexo\s+train\s+launch\b").is_match(&scan).unwrap_or(false) && !scan.contains("--session")
 }
 
 pub fn reminder(cmd: &str, t: &Value) -> Option<String> {
@@ -73,6 +81,7 @@ pub fn reminder(cmd: &str, t: &Value) -> Option<String> {
         }
         lines.extend(["".into(), text(t, "fixtures_footer")]);
     }
+    if lacks_session(cmd) { lines.push(text(t, "no_session")); }
     lines.extend(["".into(), text(t, "fixture_files"), text(t, "env_canary"), text(t, "log_path")]);
     Some(lines.join("\n"))
 }
@@ -81,7 +90,9 @@ pub fn run(stdin: &[u8]) -> Out {
     let Ok(Value::Object(data)) = serde_json::from_slice::<Value>(stdin) else { return Out::quiet() };
     let Some(cmd) = data.get("tool_input").and_then(|t| t.get("command")).and_then(Value::as_str).filter(|c| !c.is_empty()) else { return Out::quiet() };
     let t = texts("training_run_reminder", EMBEDDED);
-    if let Some(why) = gate(cmd, &gd::machines(), &t) {
+    let session = data.get("session_id").and_then(Value::as_str).unwrap_or_default().to_string();
+    let who = || (gd::login_or_user(), session.clone());
+    if let Some(why) = gate(cmd, &gd::machines(), &t, &who) {
         return Out { stdout: exo_core::root_guard::deny_json(&why) + "\n", ..Out::quiet() };
     }
     match reminder(cmd, &t) {
@@ -115,9 +126,11 @@ mod tests {
     #[test]
     fn raw_launch_on_a_lab_machine_is_denied() {
         let hosts: Vec<String> = ["dragon", "horse", "tiger"].map(String::from).to_vec();
-        let g = |c: &str| gate(c, &hosts, &t());
+        let who = || ("sean".to_string(), "sid1".to_string());
+        let g = |c: &str| gate(c, &hosts, &t(), &who);
         let why = g("ssh ntk@horse 'cd ~/Askesis && nohup ~/env/bin/python -m deprl.main c.yaml > l.log 2>&1 &'").unwrap();
         assert!(why.contains("exo train launch") && why.contains("ntk@horse"), "{why}");
+        assert!(why.contains("--by sean --session sid1"), "{why}");
         assert!(g("ssh horse bash <<'EOF'\ncd ~/Askesis\npython -m deprl.main c.yaml\nEOF").is_some());
         assert!(g("sh scripts/aiwalk ssh tiger 'python deprl/main.py c.yaml'").is_some());
         // through exo, with EXO_RAW, locally, only naming it, or on another machine than the ssh: let through
@@ -130,5 +143,7 @@ mod tests {
         assert!(g(r#"git commit -m "ssh horse python -m deprl.main""#).is_none());
         // the launch still gets the fixture reminder
         assert!(reminder("ssh horse '~/.local/bin/exo train launch c.yaml l.log'", &t()).is_some());
+        assert!(reminder("ssh horse '~/.local/bin/exo train launch c.yaml l.log'", &t()).unwrap().contains("--session"));
+        assert!(!reminder("ssh horse 'exo train launch c.yaml l.log --by a --session b'", &t()).unwrap().contains(&text(&t(), "no_session")));
     }
 }

@@ -119,6 +119,11 @@ fn gh_identity() -> Option<(String, String)> {
     Some((login.clone(), format!("{id}+{login}@users.noreply.github.com")))
 }
 
+/// The gh login, else $USER (a name for `exo train launch --by`; the hook is not the place to stop over it).
+pub(super) fn login_or_user() -> String {
+    gh_identity().map(|(l, _)| l).or_else(|| ["USER", "USERNAME"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))).unwrap_or_default()
+}
+
 pub fn run(stdin: &[u8]) -> Out {
     let t = texts("git_discipline_reminder", EMBEDDED);
     let Some(ti) = tool_input(stdin) else { return Out::quiet() };
