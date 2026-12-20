@@ -12,17 +12,22 @@
     exo train preflight [--runs N] [--config CONFIG.yaml] [--gb-per-run G] [--gpu-gb-per-run G] [--cpus-per-run C]
                         [--margin-gb 4] [--strict-cpu]
     exo train launch CONFIG.yaml LOG --py PYTHON [--repo DIR] [--taskset 16-31] [--memory-max-gb G] [--gb-per-run G]
-                     [--foreground] [-- ARGS for deprl.main]
+                     [--by LOGIN] [--session ID] [--foreground] [-- ARGS for deprl.main]
     exo train stop UNIT
-    exo train watch RUN_DIR... [--stale-min 30] [--grace-min 20] [--min-free-gb 4] [--since "1 hour ago"]
+    exo train list [--session ID]
+    exo train watch [RUN_DIR...] [--units U1,U2] [--session ID] [--warn-pct 20] [--alert-pct 10] [--min-free-gb 4]
+                    [--stale-min 30] [--grace-min 20] [--since "1 hour ago"]
 
 `train` keeps one training from taking a shared machine down (2026-11-27 horse ran out of memory: two runs, 7 GB of
 processes left by trainings that had ended weeks before, and nothing checked or noticed). `preflight` says whether more
 runs fit in RAM and GPU memory, counting the growth still ahead of runs already going, and lists idle orphans (it never
 kills them: they may be another person's). `launch` runs the preflight, then starts `PYTHON -m deprl.main CONFIG` in a
 systemd user scope with MemoryMax (default half the RAM) and no swap, detached, so past its limit the kernel kills that
-run only; `stop` stops a scope with all its workers. `watch` reports stale runs, low memory and kernel OOM / Xid lines.
-Each prints one JSON object and exits 1 when the answer is no. The vault's training hook sends ssh launches through here.
+run only; `stop` stops a scope with all its workers. Where the kernel does not enforce that limit (ox: cgroup v1) launch
+starts a detached watchdog (`_limit`) that kills the run's process group past the limit. Every launch is recorded with who
+started it in ~/.local/state/exo/train/<unit>.json; `list` shows the records. `watch` reports RAM and per-GPU memory on two
+levels (available below 20% warn, below 10% alert), the units' state (ended, killed by the limit or by the OOM killer),
+stale runs and kernel OOM / Xid lines. Each prints one JSON object and exits 1 when the answer is no. The vault's training hook sends ssh launches through here.
 
 `status` prints one JSON object describing every git repo in this account: its worktrees, what is changed or unpushed in each,
 how far `main` is behind GitHub, and the branches that have no worktree. It only reads; nothing is changed except
@@ -40,7 +45,7 @@ adds one line to ~/.local/state/exo/send.log on the first machine. The four step
 `send-accept`, `send-run` and `send-done`.
 The plugin runs it over ssh; a person can run it too. Design: vault Project_Management/Code_Repo_Sync_PR_Plugin_Design_Summary.md
 """
-import argparse, glob, ipaddress, json, os, re, secrets, shlex, shutil, socket, subprocess, sys, time
+import argparse, glob, ipaddress, json, os, re, secrets, shlex, shutil, signal, socket, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -589,6 +594,151 @@ def user_bus_env():
     return env
 
 
+REG_DAYS = 7   # `watch` without --units/--session follows the runs started in the last week
+UNIT_RE = re.compile(r"deprl-[A-Za-z0-9_.-]+\.scope")
+
+
+def registry_dir():
+    return os.path.join(os.path.expanduser("~"), ".local", "state", "exo", "train")
+
+
+def reg_write(entry):
+    d = registry_dir()
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, f".{entry['unit']}.tmp")
+    with open(tmp, "w") as f:
+        json.dump(entry, f, ensure_ascii=False)
+    os.replace(tmp, os.path.join(d, entry["unit"] + ".json"))   # whole file or nothing: watch may read at any time
+
+
+def reg_read(unit):
+    try:
+        with open(os.path.join(registry_dir(), unit + ".json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def reg_update(unit, **fields):
+    e = reg_read(unit)
+    if e is not None:
+        reg_write({**e, **fields})
+
+
+def reg_list():
+    """Every readable registry entry, newest first (a broken file is skipped, never fatal)."""
+    out = []
+    for p in glob.glob(os.path.join(registry_dir(), "*.json")):
+        try:
+            with open(p) as f:
+                e = json.load(f)
+            if isinstance(e, dict) and e.get("unit"):
+                out.append(e)
+        except (OSError, ValueError):
+            continue
+    return sorted(out, key=lambda e: e.get("started", ""), reverse=True)
+
+
+def unit_name(u):
+    return u if u.endswith(".scope") else u + ".scope"
+
+
+def select_units(entries, units=None, session=None, now=None, days=REG_DAYS):
+    """Which registry entries `watch`/`list` follow: --units names (also those not in the registry), else the entries of
+    --session, else every entry started in the last `days` days."""
+    if units:
+        by = {e["unit"]: e for e in entries}
+        return [by.get(unit_name(u), {"unit": unit_name(u)}) for u in units]
+    if session:
+        return [e for e in entries if e.get("session") == session]
+    cut = ((now or datetime.now().astimezone()) - timedelta(days=days)).isoformat(timespec="seconds")
+    return [e for e in entries if e.get("started", "") >= cut]
+
+
+def cgroup_enforced(pid, proc="/proc", root="/sys/fs/cgroup"):
+    """True when the kernel enforces a memory limit on this process: its cgroup2 line `0::/path` has a memory.max that
+    is not `max`. False on cgroup v1 (ox) or without memory delegation: then the software watchdog is needed."""
+    try:
+        with open(f"{proc}/{pid}/cgroup") as f:
+            path = next((l[3:].strip() for l in f if l.startswith("0::")), None)
+        if path is None:
+            return False
+        with open(os.path.join(root, path.lstrip("/"), "memory.max")) as f:
+            return f.read().strip() not in ("max", "")
+    except OSError:
+        return False
+
+
+def oom_group_file(pid, proc="/proc", root="/sys/fs/cgroup"):
+    """The memory.oom.group file of the cgroup2 this process is in, or None (cgroup v1, or no such file)."""
+    try:
+        with open(f"{proc}/{pid}/cgroup") as f:
+            path = next((l[3:].strip() for l in f if l.startswith("0::")), None)
+    except OSError:
+        return None
+    p = os.path.join(root, path.lstrip("/"), "memory.oom.group") if path else None
+    return p if p and os.path.exists(p) else None
+
+
+def enable_oom_group(pid, proc="/proc", root="/sys/fs/cgroup"):
+    """Make the kernel kill the whole scope together when it hits its limit (else it kills one process and the workers
+    stay behind). Best effort: the user owns the delegated subtree; False when it cannot be written."""
+    p = oom_group_file(pid, proc, root)
+    try:
+        if p:
+            with open(p, "w") as f:
+                f.write("1")
+            with open(p) as f:
+                return f.read().strip() == "1"
+    except OSError:
+        pass
+    return False
+
+
+def group_rss(pgid, proc="/proc"):
+    """(bytes of RSS, process count) over every process whose process group is `pgid`."""
+    page, total, n = os.sysconf("SC_PAGE_SIZE"), 0, 0
+    for d in os.listdir(proc):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"{proc}/{d}/stat") as f:
+                pg = int(f.read().rsplit(")", 1)[1].split()[2])   # after "pid (comm)": state ppid pgrp
+            if pg != pgid:
+                continue
+            with open(f"{proc}/{d}/statm") as f:
+                total += int(f.read().split()[1]) * page
+            n += 1
+        except (OSError, IndexError, ValueError):   # the process ended while we looked
+            continue
+    return total, n
+
+
+def limit_guard(unit, pgid, limit_bytes, interval=2.0):
+    """The software memory limit: every `interval` s sum the RSS of process group `pgid`; past `limit_bytes` SIGKILL
+    that group only, log one line to the run's log and record it in the registry. Ends when the group is gone. Refuses
+    group <= 1 and its own group, so a wrong argument can never take the shell or the machine down."""
+    if pgid <= 1 or pgid == os.getpgrp():
+        raise Refuse(f"refusing process group {pgid}: not a training's own group")
+    while True:
+        used, n = group_rss(pgid)
+        if n == 0:
+            return {"unit": unit, "killed": None}
+        if used > limit_bytes:
+            os.killpg(pgid, signal.SIGKILL)
+            msg = f"memory limit: process group {pgid} held {used / 1024 ** 3:.1f} GB > {limit_bytes / 1024 ** 3:.1f} GB; killed by exo"
+            e = reg_read(unit) or {}
+            if e.get("log"):
+                try:
+                    with open(e["log"], "ab") as f:
+                        f.write(f"\n[exo {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n".encode())
+                except OSError:
+                    pass
+            reg_update(unit, killed="memory limit", killed_at=datetime.now().astimezone().isoformat(timespec="seconds"))
+            return {"unit": unit, "killed": "memory limit", "rss_gb": round(used / 1024 ** 3, 2)}
+        time.sleep(interval)
+
+
 def launch(a):
     config = os.path.realpath(os.path.expanduser(a.config))
     if not os.path.isfile(config):
@@ -615,18 +765,27 @@ def launch(a):
     log = os.path.abspath(os.path.expanduser(a.log))
     os.makedirs(os.path.dirname(log), exist_ok=True)
     out = {"unit": f"{unit}.scope", "memory_max_gb": mem_max, "log": log, "repo": repo, "stop": f"exo train stop {unit}.scope",
-           "warnings": pre["warnings"], "orphans_rss_gb": pre["orphans_rss_gb"]}
+           "warnings": pre["warnings"], "orphans_rss_gb": pre["orphans_rss_gb"],
+           "by": a.by or os.environ.get("USER", ""), "session": a.session or ""}
     with open(log, "ab") as f:
         if a.foreground:
             code = subprocess.run(cmd, cwd=repo, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
-            return {**out, "ok": code == 0, "exit": code}
+            return {**out, "ok": code == 0, "exit": code, "limit": "cgroup"}   # inline: not recorded, nothing for watch to follow
         # its own session: the run outlives the ssh connection that started it
         p = subprocess.Popen(cmd, cwd=repo, env=env, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
     time.sleep(3)
     if p.poll() is not None:
         tail = open(log, errors="replace").read()[-1500:]
-        raise Refuse(f"the run ended within 3 s (exit {p.returncode}); log tail:\n{tail}")
-    return {**out, "ok": True, "pid": p.pid}
+        hint = " (killed: most likely it hit --memory-max-gb)" if p.returncode == -9 and os.path.exists("/sys/fs/cgroup/cgroup.controllers") else ""
+        raise Refuse(f"the run ended within 3 s (exit {p.returncode}){hint}; log tail:\n{tail}")
+    limit = "cgroup" if cgroup_enforced(p.pid) else "software"
+    oom_group = enable_oom_group(p.pid) if limit == "cgroup" else False
+    reg_write({"unit": out["unit"], "by": out["by"], "session": out["session"], "config": config, "log": log, "repo": repo,
+               "memory_max_gb": mem_max, "limit": limit, "oom_group": oom_group, "pid": p.pid, "started": datetime.now().astimezone().isoformat(timespec="seconds")})
+    if limit == "software":   # MemoryMax is not enforced here (cgroup v1): own session, so it outlives this ssh connection
+        subprocess.Popen([sys.executable, os.path.realpath(__file__), "train", "_limit", out["unit"], str(p.pid), str(int(mem_max * 1024 ** 3))],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return {**out, "ok": True, "pid": p.pid, "limit": limit, "oom_group": oom_group}
 
 
 def stop(unit):
@@ -678,21 +837,117 @@ def kernel_events(since):
     if r.returncode or re.search(r"No journal files|not seeing messages|permission", r.stderr, re.I):
         return None
     pat = re.compile(r"Out of memory|oom-kill|Killed process|NVRM: Xid")
-    return [line[:200] for line in r.stdout.splitlines() if pat.search(line)]
+    return [line for line in r.stdout.splitlines() if pat.search(line)]   # whole lines: oom_memcg sits past column 200
+
+
+def level_of(avail, total, warn_pct, alert_pct, min_free=None):
+    """(level, percent) of free memory: below alert_pct alert, below warn_pct warn (exactly the threshold is still the
+    better level); below the absolute floor min_free (GB) alert whatever the percent."""
+    pct = avail * 100.0 / total if total else 0.0
+    if pct < alert_pct or (min_free is not None and avail < min_free):
+        return "alert", pct
+    return ("warn" if pct < warn_pct else "ok"), pct
+
+
+def worst(levels):
+    return max(levels, key=("ok", "warn", "alert").index, default="ok")
+
+
+def classify_kernel(events, units=()):
+    """Kernel OOM/Xid lines by kind: ({unit: kills} for a run's own memory cgroup hitting its limit, other-memcg count,
+    lines that mean the machine itself: global OOM and NVRM Xid). One memcg event is three lines; the `oom-kill:` line
+    names the cgroup, and the `Memory cgroup out of memory: Killed process PID` line is matched to a unit by pid."""
+    hits, other, machine = {}, 0, []
+    pids = {str(u["pid"]): u["unit"] for u in units if u.get("pid")}
+    for l in events or []:
+        m = re.search(r"Memory cgroup out of memory: Killed process (\d+)", l)
+        if m or "invoked oom-killer" in l:   # the pid line: counts a kill for the unit only when no oom-kill line named it (below), so skip here unless alone
+            continue
+        if "CONSTRAINT_MEMCG" in l:
+            name = next((u["unit"] for u in units if u["unit"] in l), None)
+            if name:
+                hits[name] = hits.get(name, 0) + 1
+            else:
+                other += 1
+        else:
+            machine.append(l)
+    for l in events or []:   # a journal cut after the pid line only: still the unit's limit when the pid is a registered run's
+        m = re.search(r"Memory cgroup out of memory: Killed process (\d+)", l)
+        if m and m.group(1) in pids:
+            hits.setdefault(pids[m.group(1)], 1)
+    return hits, other, machine
+
+
+def unit_report(entry, active, events, left=None):
+    """One unit's line for watch. killed: what the registry recorded, else "memory limit" when its own cgroup hit the
+    limit in the kernel log (even if a worker still lives in the scope), else "oom" when a global OOM line has its pid
+    and the unit is gone. `left` = processes still in its group."""
+    killed = entry.get("killed")
+    if not killed and classify_kernel(events, [entry])[0]:
+        killed = "memory limit"
+    if not killed and not active:
+        pid = entry.get("pid")
+        if pid and any("Killed process" in l and re.search(r"\b%s\b" % pid, l) for l in events or []):
+            killed = "oom"
+    return {"unit": entry["unit"], "active": active, "by": entry.get("by", ""), "session": entry.get("session", ""),
+            "memory_max_gb": entry.get("memory_max_gb"), "limit": entry.get("limit"), "killed": killed or None, "left": left}
+
+
+def assess(mem, gpu_rows, runs, units, events, warn_pct=20.0, alert_pct=10.0, min_free_gb=4.0, since="1 hour ago"):
+    """The whole watch answer from plain data (no machine): ram and per-GPU levels, units, run states, kernel lines.
+    level = worst of everything; ok only when it is not alert. A journal that cannot be read is a warning, not an alert."""
+    alerts, warnings = [], []
+    total, avail = mem["MemTotal"], mem["MemAvailable"]
+    lv, pct = level_of(avail, total, warn_pct, alert_pct, min_free_gb)
+    ram = {"total_gb": round(total, 1), "available_gb": round(avail, 1), "available_pct": round(pct, 1), "level": lv}
+    note = f"RAM: {avail:.1f} of {total:.1f} GB available ({pct:.1f}%)"
+    if lv != "ok":
+        (alerts if lv == "alert" else warnings).append(note + (f", below the {min_free_gb:g} GB floor" if avail < min_free_gb else ""))
+    cards = []
+    for i, free, tot in gpu_rows:
+        glv, gp = level_of(free, tot, warn_pct, alert_pct)
+        cards.append({"index": i, "free_gb": round(free, 1), "total_gb": round(tot, 1), "free_pct": round(gp, 1), "level": glv})
+        if glv != "ok":
+            (alerts if glv == "alert" else warnings).append(f"GPU {i}: {free:.1f} of {tot:.1f} GB free ({gp:.1f}%)")
+    alerts += [f"{r['run']}: {r['state']}" for r in runs if r["state"] in ("stale", "no-log")]
+    for u in units:
+        if u["killed"] and u["active"]:   # the kernel killed the main process, a worker still lives in the scope
+            alerts.append(f"{u['unit']}: main process killed ({u['killed']}), {u.get('left') or 'some'} processes still in the scope")
+        elif u["killed"]:
+            alerts.append(f"{u['unit']}: killed ({u['killed']})")
+    hits, other, machine = classify_kernel(events, units)
+    if events is None:
+        warnings.append("kernel: unavailable (cannot read the journal; OOM/Xid not checked)")
+    if other:
+        warnings.append(f"{other} memory-cgroup OOM kill(s) of other cgroups since {since}")
+    if machine:
+        alerts.append(f"{len(machine)} kernel OOM/Xid message(s) since {since}")
+    level = worst([lv, *[g["level"] for g in cards], "alert" if alerts else "ok"])
+    return {"ok": level != "alert", "level": level, "ram": ram, "gpus": cards, "alerts": alerts, "warnings": warnings,
+            "runs": runs, "units": units, "kernel": None if events is None else [l[:200] for l in events]}
+
+
+def is_active(unit):
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, env=user_bus_env(), timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.stdout.strip() == "active"
 
 
 def watch(a):
     runs = [run_status(r, a.stale_min, a.grace_min) for r in a.runs]
-    free = meminfo().get("MemAvailable")
     events = kernel_events(a.since)
-    alerts = [f"{r['run']}: {r['state']}" for r in runs if r["state"] in ("stale", "no-log")]
-    if free is not None and free < a.min_free_gb:
-        alerts.append(f"MemAvailable {free:.1f} GB < {a.min_free_gb} GB")
-    if events is None:
-        alerts.append("kernel: unavailable (cannot read the journal; OOM/Xid not checked)")
-    elif events:
-        alerts.append(f"{len(events)} kernel OOM/Xid message(s) since {a.since}")
-    return {"ok": not alerts, "alerts": alerts, "mem_available_gb": None if free is None else round(free, 1), "runs": runs, "kernel": events}
+    sel = select_units(reg_list(), [u for u in a.units.split(",") if u], a.session)
+    units = []
+    for e in sel:
+        act = is_active(e["unit"])
+        units.append(unit_report(e, act, events, group_rss(e["pid"])[1] if act and e.get("pid") else None))
+    return assess(meminfo(), gpus(), runs, units, events, a.warn_pct, a.alert_pct, a.min_free_gb, a.since)
+
+
+def list_runs(a):
+    return {"ok": True, "units": [{**e, "active": is_active(e["unit"])} for e in select_units(reg_list(), None, a.session, days=36500)]}
 
 
 def train(argv):
@@ -706,12 +961,16 @@ def train(argv):
     la = sub.add_parser("launch")
     la.add_argument("config"); la.add_argument("log"); la.add_argument("--py"); la.add_argument("--repo")
     la.add_argument("--taskset"); la.add_argument("--memory-max-gb", type=float); la.add_argument("--gb-per-run", type=float)
-    la.add_argument("--foreground", action="store_true")
+    la.add_argument("--foreground", action="store_true"); la.add_argument("--by"); la.add_argument("--session")
     st = sub.add_parser("stop"); st.add_argument("unit")
     wa = sub.add_parser("watch")
     wa.add_argument("runs", nargs="*"); wa.add_argument("--stale-min", type=float, default=30)
     wa.add_argument("--grace-min", type=float, default=20); wa.add_argument("--min-free-gb", type=float, default=4)
-    wa.add_argument("--since", default="1 hour ago")
+    wa.add_argument("--since", default="1 hour ago"); wa.add_argument("--units", default=""); wa.add_argument("--session")
+    wa.add_argument("--warn-pct", type=float, default=20); wa.add_argument("--alert-pct", type=float, default=10)
+    ls = sub.add_parser("list"); ls.add_argument("--session")
+    lg = sub.add_parser("_limit"); lg.add_argument("unit"); lg.add_argument("pgid", type=int); lg.add_argument("bytes", type=int)
+    lg.add_argument("--interval", type=float, default=2.0)
     extra = argv[argv.index("--") + 1:] if "--" in argv else []   # deprl.main's own arguments, after --
     a = p.parse_args(argv[:argv.index("--")] if "--" in argv else argv)
     a.args = extra
@@ -724,6 +983,12 @@ def train(argv):
             out = launch(a)
         elif a.cmd == "stop":
             out = {"ok": True, **stop(a.unit)}
+        elif a.cmd == "list":
+            out = list_runs(a)
+        elif a.cmd == "_limit":
+            if not UNIT_RE.fullmatch(a.unit):
+                raise Refuse("not a deprl-*.scope unit")
+            out = {"ok": True, **limit_guard(a.unit, a.pgid, a.bytes, a.interval)}
         else:
             out = watch(a)
     except (Refuse, subprocess.TimeoutExpired, OSError, ValueError) as e:

@@ -35,10 +35,14 @@ to the outside; if it is not running, nobody reaches the machine and someone has
 - `exo-term`: terminal sessions that outlive the connection (`aiwalk-setup ssh --session`).
 - `exo`: the vault plugin's Sync code page: the repos on the machine, their worktrees, commit and push.
   `exo send` has one team machine copy a folder straight to another over the team's own network (below).
-- `exo train preflight|launch|stop|watch`: a training starts only when RAM and GPU memory have room for it, runs in a
+- `exo train preflight|launch|stop|list|watch`: a training starts only when RAM and GPU memory have room for it, runs in a
   systemd user scope with its own memory limit, and stops with all its workers; the vault's training hook denies an
   ssh `python -m deprl.main` on a lab machine and points at `exo train launch` (since 2026-11-27, when horse ran out
-  of memory). `launch` needs the account's user systemd with lingering on.
+  of memory). `launch` needs the account's user systemd with lingering on. It records who started the run (`--by`,
+  `--session`) in `~/.local/state/exo/train/<unit>.json`, and where the kernel does not enforce the memory limit (ox,
+  cgroup v1) starts a detached watchdog that kills that run's process group past it. `watch` reports RAM and each GPU
+  on two levels (available below 20% warn, below 10% alert; `--min-free-gb` is an absolute floor), the runs' units and
+  whether one was killed (by the limit or the OOM killer); exit 1 on alert.
 
 Each has a `VERSION`; the app's Machines page compares it with its own copy and offers **Update host tools**.
 `test_exo.py` checks `exo code`, `test_exo_train.py` checks `exo train`.
