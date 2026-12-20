@@ -26,6 +26,11 @@ const STALE: u64 = 300;
 /// No second refresh for a machine inside this (seconds).
 const LOCK: u64 = 120;
 const SSH_TIMEOUT: u64 = 45;
+/// A cache older than this is not replayed as current: the hook says nothing until a refresh succeeds.
+const TOO_OLD: u64 = 1800;
+/// A run is forgotten after this, and the hook's own files are deleted after twice as long as it (seconds).
+const RUN_LIFE: u64 = 7 * 86400;
+const FILE_LIFE: u64 = 14 * 86400;
 
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
@@ -34,6 +39,14 @@ fn root() -> PathBuf { crate::home().join(".cache").join("aiwalk-setup").join("t
 
 /// A name safe as a file name.
 fn safe(s: &str) -> String { s.chars().map(|c| if c.is_ascii_alphanumeric() || "_.@-".contains(c) { c } else { '_' }).collect() }
+
+/// `<root>/cache/<dest>__<session>.<ext>`, built by name (a dot in dest or session must not move the extension).
+fn cache_file(root: &Path, dest: &str, session: &str, ext: &str) -> PathBuf {
+    root.join("cache").join(format!("{}__{}.{ext}", safe(dest), safe(session)))
+}
+
+/// Seconds to wait after the `count`-th failed refresh in a row: 2, 4, 8 ... minutes, at most 60.
+pub fn backoff(count: u32) -> u64 { (120u64 << count.saturating_sub(1).min(10)).min(3600) }
 
 /// The (dest, unit) a PostToolUse input started: an ssh `exo train launch` to a lab machine whose stdout holds a JSON
 /// line with `"ok": true` and `"unit"`.
@@ -52,17 +65,20 @@ pub fn launched(input: &Value, hosts: &[String]) -> Option<(String, String)> {
     Some((dest, unit))
 }
 
-/// Whether a refresh should be started: no cache, or one older than STALE, and no refresh started inside LOCK.
-/// `checked_at` is the cache's time, `lock_at` the last refresh start.
-pub fn needs_refresh(checked_at: Option<u64>, lock_at: Option<u64>, now: u64) -> bool {
+/// Whether a refresh should be started: no cache, or one older than STALE; no refresh started inside LOCK; and, after
+/// failures, not before the backoff is over. `checked_at` is the cache's time, `lock_at` the last refresh start,
+/// `fail` the (count, time) of the failures in a row (an expired portal login must not cost an ssh every 2 minutes).
+pub fn needs_refresh(checked_at: Option<u64>, lock_at: Option<u64>, fail: Option<(u32, u64)>, now: u64) -> bool {
     let stale = checked_at.map_or(true, |c| now.saturating_sub(c) > STALE);
     let locked = lock_at.map_or(false, |l| now.saturating_sub(l) < LOCK);
-    stale && !locked
+    let waiting = fail.map_or(false, |(n, at)| now.saturating_sub(at) < backoff(n));
+    stale && !locked && !waiting
 }
 
 fn pct(v: &Value) -> String { v.as_f64().map_or("?".into(), |x| format!("{x:.0}")) }
 
 /// What to say about one machine, from its `exo train watch` result; changes `st` (what was said, runs that ended).
+/// A run that ended gets its own message and nothing else that time (the level message would repeat it).
 pub fn decide(st: &mut Value, dest: &str, result: &Value, t: &Value) -> Vec<String> {
     let mut out = vec![];
     let runs: Vec<Value> = st["runs"].as_array().cloned().unwrap_or_default();
@@ -74,20 +90,6 @@ pub fn decide(st: &mut Value, dest: &str, result: &Value, t: &Value) -> Vec<Stri
         if seen != "old" { out.push(fill(&text(t, "old_exo"), &[("dest", dest)])); st["notified"][dest] = json!("old"); }
         return out;
     };
-    let units = mine.join(", ");
-    let ram = pct(&result["ram"]["available_pct"]);
-    let gpu: String = result["gpus"].as_array().into_iter().flatten().filter(|g| g["level"].as_str().is_some_and(|l| l != "ok"))
-        .map(|g| fill(&text(t, "gpu"), &[("index", &g["index"].to_string()), ("free_pct", &pct(&g["free_pct"]))])).collect();
-    let lines = |key: &str| -> String {
-        let l: Vec<&str> = result[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        if l.is_empty() { String::new() } else if key == "alerts" { l.iter().map(|s| format!("- {s}\n")).collect() } else { format!("{}。", l.join("；")) }
-    };
-    match level {
-        "alert" => out.push(fill(&text(t, "alert"), &[("dest", dest), ("ram_pct", &ram), ("gpu", &gpu), ("alerts", lines("alerts").trim_end()), ("units", &units)])),
-        "warn" if seen != "warn" => out.push(fill(&text(t, "warn"), &[("dest", dest), ("ram_pct", &ram), ("gpu", &gpu), ("alerts", &lines("warnings")), ("units", &units)])),
-        _ => {}
-    }
-    st["notified"][dest] = json!(level);
     // runs that went inactive: once, then forgotten
     let mut gone = vec![];
     for u in result["units"].as_array().into_iter().flatten() {
@@ -103,16 +105,74 @@ pub fn decide(st: &mut Value, dest: &str, result: &Value, t: &Value) -> Vec<Stri
     }
     if !gone.is_empty() {
         let keep: Vec<Value> = runs.into_iter().filter(|r| !(r["dest"] == dest && r["unit"].as_str().is_some_and(|u| gone.iter().any(|g| g == u)))).collect();
+        let left = keep.iter().any(|r| r["dest"] == dest);
         st["runs"] = Value::Array(keep);
+        if !left { if let Some(o) = st["notified"].as_object_mut() { o.remove(dest); } }
+        return out;
     }
+    let units = mine.join(", ");
+    let ram = pct(&result["ram"]["available_pct"]);
+    let gpus: Vec<String> = result["gpus"].as_array().into_iter().flatten().filter(|g| g["level"].as_str().is_some_and(|l| l != "ok"))
+        .map(|g| fill(&text(t, "gpu"), &[("index", &g["index"].to_string()), ("free_pct", &pct(&g["free_pct"]))])).collect();
+    let gpu = if gpus.is_empty() { String::new() } else { format!("；{}", gpus.join("、")) };
+    let lines = |key: &str| -> String {
+        let l: Vec<&str> = result[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if l.is_empty() { String::new() } else if key == "alerts" { l.iter().map(|s| format!("- {s}\n")).collect() } else { format!("{}。", l.join("；")) }
+    };
+    match level {
+        "alert" => out.push(fill(&text(t, "alert"), &[("dest", dest), ("ram_pct", &ram), ("gpu", &gpu), ("alerts", lines("alerts").trim_end()), ("units", &units)])),
+        "warn" if seen != "warn" => out.push(fill(&text(t, "warn"), &[("dest", dest), ("ram_pct", &ram), ("gpu", &gpu), ("alerts", &lines("warnings")), ("units", &units)])),
+        _ => {}
+    }
+    st["notified"][dest] = json!(level);
     out
+}
+
+/// The state with runs older than RUN_LIFE dropped, and `notified` kept only for machines that still have a run.
+fn normalize(st: &mut Value, now: u64) {
+    if !st.is_object() { *st = json!({}); }
+    let runs: Vec<Value> = st["runs"].as_array().cloned().unwrap_or_default().into_iter()
+        .filter(|r| r["started"].as_u64().map_or(true, |s| now.saturating_sub(s) <= RUN_LIFE)).collect();
+    let dests: Vec<String> = runs.iter().filter_map(|r| r["dest"].as_str().map(String::from)).collect();
+    let notified: serde_json::Map<String, Value> = st["notified"].as_object().cloned().unwrap_or_default().into_iter().filter(|(k, _)| dests.contains(k)).collect();
+    st["runs"] = Value::Array(runs);
+    st["notified"] = Value::Object(notified);
+}
+
+/// The session's state file, normalized; the empty state when there is none.
+fn load(file: &Path, now: u64) -> Value {
+    let mut st = read_json(file).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    normalize(&mut st, now);
+    st
+}
+
+/// Reads the file fresh, applies `f`, writes it back atomically: a launch that landed meanwhile is kept, since only
+/// this change is applied to what is on disk now.
+fn update(file: &Path, now: u64, f: impl FnOnce(&mut Value)) {
+    let mut st = load(file, now);
+    f(&mut st);
+    normalize(&mut st, now);
+    write_json(file, &st);
+}
+
+/// Deletes this hook's files not touched for FILE_LIFE.
+fn sweep(root: &Path, now: u64) {
+    for dir in [root.to_path_buf(), root.join("cache")] {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() && mtime(&p).is_some_and(|m| now.saturating_sub(m) > FILE_LIFE) { let _ = std::fs::remove_file(&p); }
+        }
+    }
 }
 
 fn read_json(p: &Path) -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok() }
 
 fn write_json(p: &Path, v: &Value) {
     if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-    let _ = std::fs::write(p, serde_json::to_string_pretty(v).unwrap_or_default());
+    // a temporary file and a rename, so a reader never sees half a file
+    let tmp = p.with_file_name(format!(".{}.{}.tmp", p.file_name().and_then(|n| n.to_str()).unwrap_or("x"), std::process::id()));
+    if std::fs::write(&tmp, serde_json::to_string_pretty(v).unwrap_or_default()).is_ok() { let _ = std::fs::rename(&tmp, p); } else { let _ = std::fs::remove_file(&tmp); }
 }
 
 fn mtime(p: &Path) -> Option<u64> {
@@ -125,46 +185,51 @@ fn step(root: &Path, input: &Value, hosts: &[String], now: u64, t: &Value, refre
     let session = safe(input["session_id"].as_str().filter(|s| !s.is_empty())?);
     let event = input["hook_event_name"].as_str().unwrap_or("");
     let file = root.join(format!("{session}.json"));
-    let mut st = read_json(&file).filter(Value::is_object).unwrap_or_else(|| json!({ "runs": [], "notified": {} }));
-    let mut dirty = false;
     if event == "PostToolUse" {
-        match launched(input, hosts) {
-            Some((dest, unit)) => {
-                let mut runs = st["runs"].as_array().cloned().unwrap_or_default();
-                runs.retain(|r| !(r["dest"] == dest.as_str() && r["unit"] == unit.as_str()));
-                runs.push(json!({ "dest": dest, "unit": unit, "started": now }));
-                st["runs"] = Value::Array(runs);
-                dirty = true;
-            }
-            None => return None,   // any other Bash call: nothing to say, nothing to read
-        }
+        let (dest, unit) = launched(input, hosts)?;   // any other Bash call: nothing to say, nothing to read
+        update(&file, now, |st| {
+            let mut runs = st["runs"].as_array().cloned().unwrap_or_default();
+            runs.retain(|r| !(r["dest"] == dest.as_str() && r["unit"] == unit.as_str()));
+            runs.push(json!({ "dest": dest, "unit": unit, "started": now }));
+            st["runs"] = Value::Array(runs);
+        });
     } else if event != "UserPromptSubmit" { return None }
+    let loaded = load(&file, now);
+    let mut st = loaded.clone();
     let runs: Vec<Value> = st["runs"].as_array().cloned().unwrap_or_default();
     let mut dests: Vec<String> = vec![];
     for r in &runs { if let Some(d) = r["dest"].as_str() { if !dests.iter().any(|x| x == d) { dests.push(d.to_string()); } } }
     let mut said = vec![];
     for dest in &dests {
-        let base = root.join("cache").join(format!("{}__{session}", safe(dest)));
-        let cache = read_json(&base.with_extension("json"));
+        let cache = read_json(&cache_file(root, dest, &session, "json"));
+        let checked = cache.as_ref().and_then(|c| c["checked_at"].as_u64());
+        let fail = read_json(&cache_file(root, dest, &session, "fail")).and_then(|f| Some((f["count"].as_u64()? as u32, f["at"].as_u64()?)));
         let units: Vec<String> = runs.iter().filter(|r| r["dest"] == dest.as_str()).filter_map(|r| r["unit"].as_str().map(String::from)).collect();
-        if needs_refresh(cache.as_ref().and_then(|c| c["checked_at"].as_u64()), mtime(&base.with_extension("lock")), now) {
-            refresh(dest, &units);
-        }
+        if needs_refresh(checked, mtime(&cache_file(root, dest, &session, "lock")), fail, now) { refresh(dest, &units); }
+        // an old answer is not replayed as current
+        if checked.is_some_and(|c| now.saturating_sub(c) > TOO_OLD) { continue }
         if let Some(result) = cache.as_ref().map(|c| &c["result"]).filter(|r| r.is_object()) {
-            let before = st.clone();
             said.extend(decide(&mut st, dest, result, t));
-            dirty |= st != before;
         }
     }
-    if st["runs"].as_array().is_some_and(Vec::is_empty) && st["notified"].as_object().is_some_and(|o| o.is_empty()) && !dirty { return None }
-    if dirty { write_json(&file, &st); }
+    if st != loaded {
+        // only this pass's changes go onto what is on disk now
+        let ended: Vec<Value> = runs.iter().filter(|r| !st["runs"].as_array().is_some_and(|a| a.contains(*r))).cloned().collect();
+        update(&file, now, |disk| {
+            let left: Vec<Value> = disk["runs"].as_array().cloned().unwrap_or_default().into_iter().filter(|r| !ended.contains(r)).collect();
+            disk["runs"] = Value::Array(left);
+            let mut n = disk["notified"].as_object().cloned().unwrap_or_default();
+            for d in &dests { match st["notified"].get(d) { Some(v) => { n.insert(d.clone(), v.clone()); } None => { n.remove(d); } } }
+            disk["notified"] = Value::Object(n);
+        });
+    }
     (!said.is_empty()).then(|| context_json(event, &said.join("\n\n"), ""))
 }
 
 /// Starts `aiwalk-setup hook train_watch --refresh DEST UNITS SESSION` detached; the lock is written first, so two
 /// prompts in a row start one.
 fn spawn_refresh(root: &Path, session: &str, dest: &str, units: &[String]) {
-    let lock = root.join("cache").join(format!("{}__{}.lock", safe(dest), safe(session)));
+    let lock = cache_file(root, dest, session, "lock");
     if let Some(d) = lock.parent() { let _ = std::fs::create_dir_all(d); }
     let _ = std::fs::write(&lock, now().to_string());
     let Ok(exe) = std::env::current_exe() else { return };
@@ -176,20 +241,37 @@ fn spawn_refresh(root: &Path, session: &str, dest: &str, units: &[String]) {
     let _ = c.spawn();
 }
 
+/// What one `ssh DEST exo train watch` answered: its JSON (exit 1 is "alert", still an answer), or `{"old": true}` when
+/// the machine's exo has no `train` (it prints its usage to stderr and exits 2), or None when ssh itself failed (255,
+/// a refused login), so a dropped connection is never taken for old host tools.
+fn watch_result(code: i32, out: &str, err: &str) -> Option<Value> {
+    out.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(Value::is_object))
+        .or_else(|| (code == 2 && err.contains("exo code status")).then(|| json!({ "old": true })))
+}
+
 fn valid(s: &str) -> bool { !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.@:,-".contains(c)) }
 
+/// Writes what a refresh got: the answer into the cache (and no failure left), or one more failure in the marker.
+fn record_answer(root: &Path, dest: &str, session: &str, answer: Option<Value>, now: u64) {
+    let (cache, fail) = (cache_file(root, dest, session, "json"), cache_file(root, dest, session, "fail"));
+    match answer {
+        Some(result) => { write_json(&cache, &json!({ "checked_at": now, "result": result })); let _ = std::fs::remove_file(&fail); }
+        None => {
+            let count = read_json(&fail).and_then(|f| f["count"].as_u64()).unwrap_or(0) + 1;
+            write_json(&fail, &json!({ "count": count, "at": now }));
+        }
+    }
+}
+
 /// The detached side: `--refresh DEST UNITS SESSION` asks the machine and writes the cache. Always exit 0.
+/// No ssh ControlMaster: a persistent master would keep ssh's stdout open and the read would never end.
 pub fn refresh(args: &[String]) -> i32 {
     let [dest, units, session] = args else { return 0 };
     if !valid(dest) || !valid(units) || !valid(session) || dest.starts_with('-') { return 0 }
     let remote = format!("~/.local/bin/exo train watch --units {units}");
-    let Some((_, out, _)) = gd::program("ssh", &["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", dest, &remote], SSH_TIMEOUT) else { return 0 };
-    // exit 1 is "alert", still an answer; an old exo prints usage (not JSON): recorded as a result without `level`
-    let result = out.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(Value::is_object))
-        .or_else(|| (!out.trim().is_empty()).then(|| json!({ "old": true })));
-    if let Some(result) = result {
-        write_json(&root().join("cache").join(format!("{}__{}.json", safe(dest), safe(session))), &json!({ "checked_at": now(), "result": result }));
-    }
+    let answer = gd::program("ssh", &["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none", dest, &remote], SSH_TIMEOUT)
+        .and_then(|(code, out, err)| watch_result(code, &out, &err));
+    record_answer(&root(), dest, session, answer, now());
     0
 }
 
@@ -197,6 +279,7 @@ pub fn run(stdin: &[u8]) -> Out {
     let Ok(input) = serde_json::from_slice::<Value>(stdin) else { return Out::quiet() };
     let t = texts("train_watch", EMBEDDED);
     let root = root();
+    sweep(&root, now());
     let session = input["session_id"].as_str().unwrap_or_default().to_string();
     let mut spawn = |d: &str, u: &[String]| spawn_refresh(&root, &session, d, u);
     match step(&root, &input, &gd::machines(), now(), &t, &mut spawn) {
@@ -222,9 +305,19 @@ mod tests {
             "tool_input": { "command": "ssh ntk@horse '~/.local/bin/exo train launch c.yaml l.log --by a --session s1'" },
             "tool_response": { "stdout": "{\"ok\": true, \"unit\": \"exo-train-1.scope\", \"by\": \"a\"}\n" } })
     }
+    #[test]
+    fn what_the_machine_answered() {
+        assert_eq!(watch_result(1, "{\"ok\": false, \"level\": \"alert\"}\n", "")
+            .unwrap()["level"], "alert", "alert exits 1 and is still an answer");
+        // exo VERSION 2 (no train), as horse answered on 2026-12-21
+        assert_eq!(watch_result(2, "", "exo: the lab machines' side ...\n    exo code status [--no-fetch] ...\n"), Some(json!({ "old": true })));
+        assert_eq!(watch_result(255, "", "ssh: connect to host horse: Connection refused"), None, "ssh failed, not old exo");
+        assert_eq!(watch_result(2, "", "bash: exo: No such file"), None);
+    }
+
     fn prompt() -> Value { json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "hi" }) }
     fn put_cache(root: &Path, dest: &str, at: u64, result: Value) {
-        write_json(&root.join("cache").join(format!("{dest}__s1.json")), &json!({ "checked_at": at, "result": result }));
+        write_json(&cache_file(root, dest, "s1", "json"), &json!({ "checked_at": at, "result": result }));
     }
     fn result(level: &str, pct: u32) -> Value {
         json!({ "ok": level != "alert", "level": level, "ram": { "available_pct": pct }, "gpus": [{ "index": 0, "free_pct": 7, "level": "alert" }],
@@ -272,11 +365,11 @@ mod tests {
 
     #[test]
     fn stale_cache_decision() {
-        assert!(needs_refresh(None, None, 1000));
-        assert!(!needs_refresh(Some(900), None, 1000), "fresh");
-        assert!(needs_refresh(Some(600), None, 1000), "stale");
-        assert!(!needs_refresh(Some(600), Some(950), 1000), "a refresh started 50 s ago");
-        assert!(needs_refresh(Some(600), Some(800), 1000), "lock older than 2 minutes");
+        assert!(needs_refresh(None, None, None, 1000));
+        assert!(!needs_refresh(Some(900), None, None, 1000), "fresh");
+        assert!(needs_refresh(Some(600), None, None, 1000), "stale");
+        assert!(!needs_refresh(Some(600), Some(950), None, 1000), "a refresh started 50 s ago");
+        assert!(needs_refresh(Some(600), Some(800), None, 1000), "lock older than 2 minutes");
         let r = tmp("stale");
         go(&r, &launch_input(), 1000);
         put_cache(&r, "ntk@horse", 100, result("ok", 50));
@@ -318,6 +411,7 @@ mod tests {
         put_cache(&r, "ntk@horse", 990, res.clone());
         let a = ctx(&go(&r, &prompt(), 1001).0);
         assert!(a.contains("exo-train-1.scope") && a.contains("oom"), "{a}");
+        assert!(!a.contains("🚨") && !a.contains("\n\n"), "one message, not alert plus ended: {a}");
         assert!(read_json(&r.join("s1.json")).unwrap()["runs"].as_array().unwrap().is_empty());
         assert_eq!(go(&r, &prompt(), 1002).0, None, "dropped: nothing more");
         let mut ended = res; ended["level"] = json!("ok"); ended["units"][0]["killed"] = Value::Null;
@@ -343,6 +437,102 @@ mod tests {
         assert_eq!(go(&r, &p, 1001).0, None, "another session did not start it");
         let mut ls = launch_input(); ls["tool_input"]["command"] = json!("ls");
         assert_eq!(go(&r, &ls, 1001), (None, vec![]));
+    }
+
+    #[test]
+    fn writes_are_atomic_and_merge() {
+        let r = tmp("atomic");
+        let f = r.join("s1.json");
+        write_json(&f, &json!({ "runs": [] }));
+        assert!(std::fs::read_dir(&r).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temp file left");
+        // two launches whose state was read before either wrote: each is applied to what is on disk
+        let (a, b) = (json!({ "dest": "ntk@horse", "unit": "a", "started": 5 }), json!({ "dest": "ntk@tiger", "unit": "b", "started": 5 }));
+        update(&f, 10, |s| s["runs"] = json!([a]));
+        update(&f, 10, |s| { let mut v = s["runs"].as_array().cloned().unwrap(); v.push(b.clone()); s["runs"] = json!(v); });
+        assert_eq!(read_json(&f).unwrap()["runs"].as_array().unwrap().len(), 2);
+        // a pass that read [a] and ends a does not wipe b, which landed meanwhile
+        let ended = vec![a.clone()];
+        update(&f, 10, |d| { let left: Vec<Value> = d["runs"].as_array().cloned().unwrap().into_iter().filter(|x| !ended.contains(x)).collect(); d["runs"] = json!(left); });
+        assert_eq!(read_json(&f).unwrap()["runs"], json!([b]));
+    }
+
+    #[test]
+    fn failures_back_off_and_success_resets() {
+        assert_eq!([1, 2, 3, 4, 5, 6, 7, 20].map(backoff), [120, 240, 480, 960, 1920, 3600, 3600, 3600]);
+        assert!(!needs_refresh(None, None, Some((1, 1000)), 1100), "2 min not over");
+        assert!(needs_refresh(None, None, Some((1, 1000)), 1121));
+        assert!(!needs_refresh(None, None, Some((3, 1000)), 1400), "third failure waits 8 min");
+        let r = tmp("fail");
+        record_answer(&r, "d", "s1", None, 1000);
+        record_answer(&r, "d", "s1", None, 1200);
+        assert_eq!(read_json(&cache_file(&r, "d", "s1", "fail")).unwrap(), json!({ "count": 2, "at": 1200 }));
+        record_answer(&r, "d", "s1", Some(json!({ "level": "ok" })), 1300);
+        assert!(!cache_file(&r, "d", "s1", "fail").exists());
+        assert_eq!(read_json(&cache_file(&r, "d", "s1", "json")).unwrap()["checked_at"], 1300);
+        // the hook honours the marker: failed 1 min ago, so no refresh although there is no cache
+        record_answer(&r, "d", "s1", None, 2000);
+        std::fs::remove_file(cache_file(&r, "d", "s1", "json")).unwrap();
+        write_json(&r.join("s1.json"), &json!({ "runs": [{ "dest": "d", "unit": "u", "started": 1990 }] }));
+        assert!(go(&r, &prompt(), 2060).1.is_empty());
+        assert_eq!(go(&r, &prompt(), 2130).1.len(), 1);
+    }
+
+    #[test]
+    fn old_cache_is_not_replayed() {
+        let r = tmp("toold");
+        go(&r, &launch_input(), 1000);
+        put_cache(&r, "ntk@horse", 1000, result("alert", 5));
+        assert!(go(&r, &prompt(), 1000 + TOO_OLD).0.is_some());
+        assert_eq!(go(&r, &prompt(), 1001 + TOO_OLD).0, None, "older than 30 minutes: quiet");
+    }
+
+    #[test]
+    fn old_runs_dropped_and_old_files_swept() {
+        let r = tmp("life");
+        write_json(&r.join("s1.json"), &json!({ "runs": [{ "dest": "ntk@horse", "unit": "u", "started": 100 }], "notified": { "ntk@horse": "warn" } }));
+        put_cache(&r, "ntk@horse", 100, result("alert", 5));
+        let late = 100 + RUN_LIFE + 1;
+        assert_eq!(go(&r, &prompt(), late), (None, vec![]), "a week-old run is forgotten, no ssh for it");
+        let old = r.join("cache").join("x__y.json");
+        write_json(&old, &json!({}));
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(FILE_LIFE + 100);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(t).unwrap();
+        sweep(&r, now());
+        assert!(!old.exists());
+        assert!(cache_file(&r, "ntk@horse", "s1", "json").exists(), "fresh file stays");
+    }
+
+    #[test]
+    fn dotted_names_find_their_files() {
+        let r = tmp("dots");
+        let (d, s) = ("ntk@lab.example.com", "a.b");
+        assert_eq!(cache_file(&r, d, s, "json").file_name().unwrap().to_string_lossy(), "ntk@lab.example.com__a.b.json");
+        assert_eq!(cache_file(&r, d, s, "lock").file_name().unwrap().to_string_lossy(), "ntk@lab.example.com__a.b.lock");
+        write_json(&r.join("a.b.json"), &json!({ "runs": [{ "dest": d, "unit": "u", "started": 1000 }] }));
+        write_json(&cache_file(&r, d, s, "json"), &json!({ "checked_at": 990, "result": result("ok", 50) }));
+        let input = json!({ "hook_event_name": "UserPromptSubmit", "session_id": s });
+        assert!(go(&r, &input, 1000).1.is_empty(), "the fresh cache is found");
+    }
+
+    #[test]
+    fn notified_resets_when_runs_end() {
+        let mut st = json!({ "runs": [{ "dest": "d", "unit": "u" }], "notified": { "d": "warn" } });
+        let mut res = result("warn", 18); res["units"] = json!([{ "unit": "u", "active": false, "killed": null }]);
+        decide(&mut st, "d", &res, &t());
+        assert!(st["notified"].get("d").is_none());
+        // and a day-old state with no run for it is cleaned on load
+        let mut n = json!({ "runs": [], "notified": { "d": "alert" } });
+        normalize(&mut n, 10);
+        assert!(n["notified"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn gpus_are_separated() {
+        let mut st = json!({ "runs": [{ "dest": "d", "unit": "u" }], "notified": {} });
+        let mut res = result("alert", 5);
+        res["gpus"] = json!([{ "index": 0, "free_pct": 7, "level": "alert" }, { "index": 1, "free_pct": 4, "level": "alert" }]);
+        let m = decide(&mut st, "d", &res, &t()).join("");
+        assert!(m.contains("GPU 0 剩 7%、GPU 1 剩 4%"), "{m}");
     }
 
     #[test]

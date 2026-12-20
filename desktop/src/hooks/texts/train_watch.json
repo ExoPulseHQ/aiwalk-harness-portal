@@ -1,7 +1,7 @@
 {
   "alert": "🚨 {dest} 記憶體吃緊（alert）：RAM 可用 {ram_pct}%{gpu}。\n{alerts}\n處理順序：1) 不要再在 {dest} 加 run；2) 告訴使用者這個狀況；3) 要停或搬哪一支，先問使用者同意，再 `ssh {dest} '~/.local/bin/exo train stop <unit>'`（本 session 開的：{units}）；4) 絕不 kill 別人的 process。這則會在每次送出訊息時重複，直到那台降回 alert 以下。",
   "warn": "⚠ {dest} 記憶體偏低（warn）：RAM 可用 {ram_pct}%{gpu}。{alerts}先別再加 run，留意是否往 10% 以下掉；本 session 在那台的 run：{units}。這則只提醒一次。",
-  "gpu": "；GPU {index} 剩 {free_pct}%",
+  "gpu": "GPU {index} 剩 {free_pct}%",
   "ended": "ℹ {dest} 上本 session 開的 run `{unit}` 已結束：{reason}。告訴使用者，不要自己重開（先看 log 與那台的記憶體）。",
   "reason_memory_limit": "被它自己的記憶體上限殺掉（memory limit）",
   "reason_oom": "被 kernel OOM 殺掉（oom）",

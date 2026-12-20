@@ -60,13 +60,16 @@ pub fn gate(cmd: &str, hosts: &[String], t: &Value, who: &dyn Fn() -> (String, S
     Some(fill(&text(t, "deny_raw_launch"), &[("host", &host), ("dest", &dest), ("by", &by), ("session", &session)]))
 }
 
+/// The session id as a launch command shows it: a placeholder when the input had none, never `--session --py`.
+fn session_shown(session: &str) -> String { if session.is_empty() { "<session id>".to_string() } else { session.to_string() } }
+
 /// An `exo train launch` that does not say which session started it.
 fn lacks_session(cmd: &str) -> bool {
     let scan = strip_msg(cmd);
     py_re(r"\bexo\s+train\s+launch\b").is_match(&scan).unwrap_or(false) && !scan.contains("--session")
 }
 
-pub fn reminder(cmd: &str, t: &Value) -> Option<String> {
+pub fn reminder(cmd: &str, t: &Value, who: &dyn Fn() -> (String, String)) -> Option<String> {
     let scan = strip_msg(cmd);
     let hits = matching(PATTERNS, &scan);
     if hits.is_empty() { return None }
@@ -81,7 +84,10 @@ pub fn reminder(cmd: &str, t: &Value) -> Option<String> {
         }
         lines.extend(["".into(), text(t, "fixtures_footer")]);
     }
-    if lacks_session(cmd) { lines.push(text(t, "no_session")); }
+    if lacks_session(cmd) {
+        let (by, session) = who();
+        lines.push(fill(&text(t, "no_session"), &[("by", &by), ("session", &session)]));
+    }
     lines.extend(["".into(), text(t, "fixture_files"), text(t, "env_canary"), text(t, "log_path")]);
     Some(lines.join("\n"))
 }
@@ -91,11 +97,12 @@ pub fn run(stdin: &[u8]) -> Out {
     let Some(cmd) = data.get("tool_input").and_then(|t| t.get("command")).and_then(Value::as_str).filter(|c| !c.is_empty()) else { return Out::quiet() };
     let t = texts("training_run_reminder", EMBEDDED);
     let session = data.get("session_id").and_then(Value::as_str).unwrap_or_default().to_string();
-    let who = || (gd::login_or_user(), session.clone());
+    // Claude does not know its own session id, so the text carries it; an input without one gets a visible placeholder
+    let who = || (gd::login_or_user(), session_shown(&session));
     if let Some(why) = gate(cmd, &gd::machines(), &t, &who) {
         return Out { stdout: exo_core::root_guard::deny_json(&why) + "\n", ..Out::quiet() };
     }
-    match reminder(cmd, &t) {
+    match reminder(cmd, &t, &who) {
         Some(r) => Out { stdout: context_json("PreToolUse", &r, ""), ..Out::quiet() },
         None => Out::quiet(),
     }
@@ -106,21 +113,22 @@ mod tests {
     use super::*;
 
     fn t() -> Value { serde_json::from_str(EMBEDDED).unwrap() }
+    fn who0() -> (String, String) { ("sean".to_string(), "sid1".to_string()) }
 
     #[test]
     fn entry_points() {
         assert_eq!(matching(PATTERNS, "ssh dragon 'python -m deprl.main x.yaml; python -m deprl.play'"), [PATTERNS[0], PATTERNS[1]]);
         assert_eq!(matching(PATTERNS, "sconewalk_h0918 eval_cli opensim_unified_runner.py"), [PATTERNS[2], PATTERNS[3], PATTERNS[5]]);
         assert!(matching(PATTERNS, "mydeprl.main_x deprl.mainx my_eval_cli sconewalk_ scene").is_empty());
-        assert!(reminder(r#"git commit -m "run deprl.main""#, &t()).is_none());
+        assert!(reminder(r#"git commit -m "run deprl.main""#, &t(), &who0).is_none());
     }
 
     #[test]
     fn fixtures_in_order() {
-        let r = reminder("python -m deprl.play v15a/deepmimic_v8 stand_to_walk_from_scratch", &t()).unwrap();
+        let r = reminder("python -m deprl.play v15a/deepmimic_v8 stand_to_walk_from_scratch", &t(), &who0).unwrap();
         let (a, b, c) = (r.find("`stand_to").unwrap(), r.find("`v8_knee").unwrap(), r.find("`v15a`").unwrap());
         assert!(a < b && b < c, "{r}");
-        assert!(!reminder("deprl.main deepmimic_v8x", &t()).unwrap().contains("v8_kneeankle"));
+        assert!(!reminder("deprl.main deepmimic_v8x", &t(), &who0).unwrap().contains("v8_kneeankle"));
     }
 
     #[test]
@@ -142,8 +150,12 @@ mod tests {
         assert!(g("ssh ox 'python -m deprl.main c.yaml'").is_none());
         assert!(g(r#"git commit -m "ssh horse python -m deprl.main""#).is_none());
         // the launch still gets the fixture reminder
-        assert!(reminder("ssh horse '~/.local/bin/exo train launch c.yaml l.log'", &t()).is_some());
-        assert!(reminder("ssh horse '~/.local/bin/exo train launch c.yaml l.log'", &t()).unwrap().contains("--session"));
-        assert!(!reminder("ssh horse 'exo train launch c.yaml l.log --by a --session b'", &t()).unwrap().contains(&text(&t(), "no_session")));
+        assert!(reminder("ssh horse '~/.local/bin/exo train launch c.yaml l.log'", &t(), &who0).is_some());
+        assert!(reminder("ssh horse '~/.local/bin/exo train launch c.yaml l.log'", &t(), &who0).unwrap().contains("--session"));
+        assert!(!reminder("ssh horse 'exo train launch c.yaml l.log --by a --session b'", &t(), &who0).unwrap().contains("沒帶"));
+        let r = reminder("ssh horse 'exo train launch c.yaml l.log'", &t(), &who0).unwrap();
+        assert!(r.contains("--by sean --session sid1"), "the real values are filled in: {r}");
+        assert_eq!(session_shown(""), "<session id>");
+        assert_eq!(session_shown("abc"), "abc");
     }
 }
