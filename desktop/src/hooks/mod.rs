@@ -13,6 +13,7 @@
 #![allow(dead_code)]   // the helpers below are for the hooks, which land one file at a time
 
 pub(crate) mod writing_style_reminder;
+mod cmd_triggers;
 mod git_discipline_reminder;
 mod new_repo_worktree_check;
 mod primary_log_reminder;
