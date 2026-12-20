@@ -6,5 +6,9 @@
   "reason_memory_limit": "被它自己的記憶體上限殺掉（memory limit）",
   "reason_oom": "被 kernel OOM 殺掉（oom）",
   "reason_ended": "已結束（ended）",
-  "old_exo": "ℹ {dest} 的 exo 沒有 `train watch`（舊版 host tools），沒辦法監看記憶體與 run。請使用者在 app 的 Machines 頁按 Update host tools。"
+  "old_exo": "ℹ {dest} 的 exo 沒有 `train watch`（舊版 host tools），沒辦法監看記憶體與 run。請使用者在 app 的 Machines 頁按 Update host tools。",
+  "user_alert": "🚨 {dest} 記憶體 alert：RAM 可用 {ram_pct}%{gpu}（你的 run：{units}）。別再加 run，先處理。",
+  "user_warn": "⚠ {dest} 記憶體 warn：RAM 可用 {ram_pct}%{gpu}（你的 run：{units}）。",
+  "user_ended": "ℹ {dest} 上的 run {unit} 已結束：{reason}。",
+  "user_old_exo": "ℹ {dest} 的 exo 太舊，沒有 train watch：請在 app 的 Machines 頁按 Update host tools。"
 }

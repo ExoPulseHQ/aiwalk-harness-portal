@@ -15,7 +15,7 @@
 //! The cache is per session because `--units` is, and one machine's cache must not hide another session's units.
 
 use super::git_discipline_reminder as gd;
-use super::pycompat::{context_json, fill};
+use super::pycompat::{context_json, dumps_str, fill};
 use super::{text, texts, Out};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -80,14 +80,37 @@ fn pct(v: &Value) -> String { v.as_f64().map_or("?".into(), |x| format!("{x:.0}"
 /// What to say about one machine, from its `exo train watch` result; changes `st` (what was said, runs that ended).
 /// A run that ended gets its own message and nothing else that time (the level message would repeat it).
 pub fn decide(st: &mut Value, dest: &str, result: &Value, t: &Value) -> Vec<String> {
-    let mut out = vec![];
+    decide_both(st, dest, result, t).into_iter().map(|m| m.0).collect()
+}
+
+/// The reason text of an ended unit.
+fn reason_of(u: &Value, t: &Value) -> String {
+    text(t, match u["killed"].as_str() { Some("memory limit") => "reason_memory_limit", Some("oom") => "reason_oom", _ => "reason_ended" })
+}
+
+/// The one-line text for the person: the level (alert or warn) of a machine with RAM and GPU, and the run units there.
+fn user_level(t: &Value, level: &str, dest: &str, result: &Value, units: &str) -> String {
+    let gpu = gpu_text(result, t);
+    fill(&text(t, if level == "alert" { "user_alert" } else { "user_warn" }), &[("dest", dest), ("ram_pct", &pct(&result["ram"]["available_pct"])), ("gpu", &gpu), ("units", units)])
+}
+
+/// "；GPU 0 剩 7%、GPU 1 剩 4%" for the cards that are not ok, or "".
+fn gpu_text(result: &Value, t: &Value) -> String {
+    let gpus: Vec<String> = result["gpus"].as_array().into_iter().flatten().filter(|g| g["level"].as_str().is_some_and(|l| l != "ok"))
+        .map(|g| fill(&text(t, "gpu"), &[("index", &g["index"].to_string()), ("free_pct", &pct(&g["free_pct"]))])).collect();
+    if gpus.is_empty() { String::new() } else { format!("；{}", gpus.join("、")) }
+}
+
+/// Like `decide`, each message as (for Claude, for the person).
+pub fn decide_both(st: &mut Value, dest: &str, result: &Value, t: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
     let runs: Vec<Value> = st["runs"].as_array().cloned().unwrap_or_default();
     let mine: Vec<String> = runs.iter().filter(|r| r["dest"] == dest).filter_map(|r| r["unit"].as_str().map(String::from)).collect();
     if mine.is_empty() { return out }
     let seen = st["notified"][dest].as_str().unwrap_or("").to_string();
     let Some(level) = result["level"].as_str() else {
         // an old exo (no `train watch`, it printed usage or an error object): say so once
-        if seen != "old" { out.push(fill(&text(t, "old_exo"), &[("dest", dest)])); st["notified"][dest] = json!("old"); }
+        if seen != "old" { out.push((fill(&text(t, "old_exo"), &[("dest", dest)]), fill(&text(t, "user_old_exo"), &[("dest", dest)]))); st["notified"][dest] = json!("old"); }
         return out;
     };
     // runs that went inactive: once, then forgotten
@@ -95,12 +118,8 @@ pub fn decide(st: &mut Value, dest: &str, result: &Value, t: &Value) -> Vec<Stri
     for u in result["units"].as_array().into_iter().flatten() {
         let Some(name) = u["unit"].as_str().filter(|n| mine.iter().any(|m| m == n)) else { continue };
         if u["active"] != false { continue }
-        let reason = match u["killed"].as_str() {
-            Some("memory limit") => "reason_memory_limit",
-            Some("oom") => "reason_oom",
-            _ => "reason_ended",
-        };
-        out.push(fill(&text(t, "ended"), &[("dest", dest), ("unit", name), ("reason", &text(t, reason))]));
+        let reason = reason_of(u, t);
+        out.push((fill(&text(t, "ended"), &[("dest", dest), ("unit", name), ("reason", &reason)]), fill(&text(t, "user_ended"), &[("dest", dest), ("unit", name), ("reason", &reason)])));
         gone.push(name.to_string());
     }
     if !gone.is_empty() {
@@ -112,16 +131,14 @@ pub fn decide(st: &mut Value, dest: &str, result: &Value, t: &Value) -> Vec<Stri
     }
     let units = mine.join(", ");
     let ram = pct(&result["ram"]["available_pct"]);
-    let gpus: Vec<String> = result["gpus"].as_array().into_iter().flatten().filter(|g| g["level"].as_str().is_some_and(|l| l != "ok"))
-        .map(|g| fill(&text(t, "gpu"), &[("index", &g["index"].to_string()), ("free_pct", &pct(&g["free_pct"]))])).collect();
-    let gpu = if gpus.is_empty() { String::new() } else { format!("；{}", gpus.join("、")) };
+    let gpu = gpu_text(result, t);
     let lines = |key: &str| -> String {
         let l: Vec<&str> = result[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if l.is_empty() { String::new() } else if key == "alerts" { l.iter().map(|s| format!("- {s}\n")).collect() } else { format!("{}。", l.join("；")) }
     };
     match level {
-        "alert" => out.push(fill(&text(t, "alert"), &[("dest", dest), ("ram_pct", &ram), ("gpu", &gpu), ("alerts", lines("alerts").trim_end()), ("units", &units)])),
-        "warn" if seen != "warn" => out.push(fill(&text(t, "warn"), &[("dest", dest), ("ram_pct", &ram), ("gpu", &gpu), ("alerts", &lines("warnings")), ("units", &units)])),
+        "alert" => out.push((fill(&text(t, "alert"), &[("dest", dest), ("ram_pct", &ram), ("gpu", &gpu), ("alerts", lines("alerts").trim_end()), ("units", &units)]), user_level(t, "alert", dest, result, &units))),
+        "warn" if seen != "warn" => out.push((fill(&text(t, "warn"), &[("dest", dest), ("ram_pct", &ram), ("gpu", &gpu), ("alerts", &lines("warnings")), ("units", &units)]), user_level(t, "warn", dest, result, &units))),
         _ => {}
     }
     st["notified"][dest] = json!(level);
@@ -199,7 +216,7 @@ fn step(root: &Path, input: &Value, hosts: &[String], now: u64, t: &Value, refre
     let runs: Vec<Value> = st["runs"].as_array().cloned().unwrap_or_default();
     let mut dests: Vec<String> = vec![];
     for r in &runs { if let Some(d) = r["dest"].as_str() { if !dests.iter().any(|x| x == d) { dests.push(d.to_string()); } } }
-    let mut said = vec![];
+    let mut said: Vec<(String, String)> = vec![];
     for dest in &dests {
         let cache = read_json(&cache_file(root, dest, &session, "json"));
         let checked = cache.as_ref().and_then(|c| c["checked_at"].as_u64());
@@ -209,7 +226,7 @@ fn step(root: &Path, input: &Value, hosts: &[String], now: u64, t: &Value, refre
         // an old answer is not replayed as current
         if checked.is_some_and(|c| now.saturating_sub(c) > TOO_OLD) { continue }
         if let Some(result) = cache.as_ref().map(|c| &c["result"]).filter(|r| r.is_object()) {
-            said.extend(decide(&mut st, dest, result, t));
+            said.extend(decide_both(&mut st, dest, result, t));
         }
     }
     if st != loaded {
@@ -223,7 +240,11 @@ fn step(root: &Path, input: &Value, hosts: &[String], now: u64, t: &Value, refre
             disk["notified"] = Value::Object(n);
         });
     }
-    (!said.is_empty()).then(|| context_json(event, &said.join("\n\n"), ""))
+    if said.is_empty() { return None }
+    // Claude gets the full text as context; the person gets the one-liners as a warning line in the chat
+    let user = said.iter().map(|m| m.1.as_str()).collect::<Vec<_>>().join("\n");
+    let claude = said.iter().map(|m| m.0.as_str()).collect::<Vec<_>>().join("\n\n");
+    Some(context_json(event, &claude, &format!(", \"systemMessage\": {}", dumps_str(&user))))
 }
 
 /// Starts `aiwalk-setup hook train_watch --refresh DEST UNITS SESSION` detached; the lock is written first, so two
@@ -251,11 +272,45 @@ fn watch_result(code: i32, out: &str, err: &str) -> Option<Value> {
 
 fn valid(s: &str) -> bool { !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.@:,-".contains(c)) }
 
+/// What to tell the person on the desktop after a refresh, and what is remembered so it is not told twice.
+/// `prev` is the remembered {"level", "ended": [units]}; `units` the runs followed. A level change into alert counts
+/// (so alert, then warn, then alert tells twice, and staying in alert does not), and each unit that ended once.
+pub fn notify_decision(prev: &Value, result: &Value, units: &[String], dest: &str, t: &Value) -> (Vec<String>, Value) {
+    let mut say = vec![];
+    let was = prev["level"].as_str().unwrap_or("ok");
+    let level = result["level"].as_str().unwrap_or(was);   // an old exo says nothing about the level
+    if level == "alert" && was != "alert" { say.push(user_level(t, "alert", dest, result, &units.join(", "))); }
+    let mut ended: Vec<String> = prev["ended"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(String::from)).collect();
+    for u in result["units"].as_array().into_iter().flatten() {
+        let Some(name) = u["unit"].as_str().filter(|n| units.iter().any(|m| m == n)) else { continue };
+        if u["active"] != false || ended.iter().any(|e| e == name) { continue }
+        say.push(fill(&text(t, "user_ended"), &[("dest", dest), ("unit", name), ("reason", &reason_of(u, t))]));
+        ended.push(name.to_string());
+    }
+    (say, json!({ "level": level, "ended": ended }))
+}
+
+/// A desktop notification, as access.rs does it; a missing notifier is ignored. Windows: none (no toast helper here).
+fn notify(text: &str) {
+    use std::process::Stdio;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    { let _ = crate::cmd("notify-send").args(["-a", "aIwalk System Setup", "Training machine", text]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
+    #[cfg(target_os = "macos")]
+    { let _ = crate::cmd("osascript").args(["-e", &format!("display notification {text:?} with title \"aIwalk System Setup\" subtitle \"Training machine\"")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
+    let _ = text;
+}
+
 /// Writes what a refresh got: the answer into the cache (and no failure left), or one more failure in the marker.
-fn record_answer(root: &Path, dest: &str, session: &str, answer: Option<Value>, now: u64) {
+fn record_answer(root: &Path, dest: &str, session: &str, units: &[String], answer: Option<Value>, now: u64, t: &Value, notify: &mut dyn FnMut(&str)) {
     let (cache, fail) = (cache_file(root, dest, session, "json"), cache_file(root, dest, session, "fail"));
     match answer {
-        Some(result) => { write_json(&cache, &json!({ "checked_at": now, "result": result })); let _ = std::fs::remove_file(&fail); }
+        Some(result) => {
+            let prev = read_json(&cache).map_or(Value::Null, |c| c["notified"].clone());
+            let (say, notified) = notify_decision(&prev, &result, units, dest, t);
+            for s in &say { notify(s); }
+            write_json(&cache, &json!({ "checked_at": now, "result": result, "notified": notified }));
+            let _ = std::fs::remove_file(&fail);
+        }
         None => {
             let count = read_json(&fail).and_then(|f| f["count"].as_u64()).unwrap_or(0) + 1;
             write_json(&fail, &json!({ "count": count, "at": now }));
@@ -269,9 +324,15 @@ pub fn refresh(args: &[String]) -> i32 {
     let [dest, units, session] = args else { return 0 };
     if !valid(dest) || !valid(units) || !valid(session) || dest.starts_with('-') { return 0 }
     let remote = format!("~/.local/bin/exo train watch --units {units}");
-    let answer = gd::program("ssh", &["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none", dest, &remote], SSH_TIMEOUT)
-        .and_then(|(code, out, err)| watch_result(code, &out, &err));
-    record_answer(&root(), dest, session, answer, now());
+    // A background check must never open a browser sign-in: ssh to a team machine runs `--ssh-cert`, which opens one
+    // when the sign-in kept here cannot be renewed quietly (2026-12-21 Sean got Cloudflare pages in a browser window
+    // that was not his signed-in one). Without a quiet sign-in this counts as a failed check and backs off.
+    let machine = dest.rsplit('@').next().unwrap_or(dest);
+    let quiet = crate::access::sign_in_quiet(&format!("ssh-{machine}{}", crate::access::zone()));
+    let answer = if !quiet { None } else { gd::program("ssh", &["-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none", dest, &remote], SSH_TIMEOUT)
+        .and_then(|(code, out, err)| watch_result(code, &out, &err)) };
+    let units: Vec<String> = units.split(',').map(String::from).collect();
+    record_answer(&root(), dest, session, &units, answer, now(), &texts("train_watch", EMBEDDED), &mut notify);
     0
 }
 
@@ -463,14 +524,14 @@ mod tests {
         assert!(needs_refresh(None, None, Some((1, 1000)), 1121));
         assert!(!needs_refresh(None, None, Some((3, 1000)), 1400), "third failure waits 8 min");
         let r = tmp("fail");
-        record_answer(&r, "d", "s1", None, 1000);
-        record_answer(&r, "d", "s1", None, 1200);
+        record_answer(&r, "d", "s1", &[], None, 1000, &t(), &mut |_| {});
+        record_answer(&r, "d", "s1", &[], None, 1200, &t(), &mut |_| {});
         assert_eq!(read_json(&cache_file(&r, "d", "s1", "fail")).unwrap(), json!({ "count": 2, "at": 1200 }));
-        record_answer(&r, "d", "s1", Some(json!({ "level": "ok" })), 1300);
+        record_answer(&r, "d", "s1", &[], Some(json!({ "level": "ok" })), 1300, &t(), &mut |_| {});
         assert!(!cache_file(&r, "d", "s1", "fail").exists());
         assert_eq!(read_json(&cache_file(&r, "d", "s1", "json")).unwrap()["checked_at"], 1300);
         // the hook honours the marker: failed 1 min ago, so no refresh although there is no cache
-        record_answer(&r, "d", "s1", None, 2000);
+        record_answer(&r, "d", "s1", &[], None, 2000, &t(), &mut |_| {});
         std::fs::remove_file(cache_file(&r, "d", "s1", "json")).unwrap();
         write_json(&r.join("s1.json"), &json!({ "runs": [{ "dest": "d", "unit": "u", "started": 1990 }] }));
         assert!(go(&r, &prompt(), 2060).1.is_empty());
@@ -533,6 +594,66 @@ mod tests {
         res["gpus"] = json!([{ "index": 0, "free_pct": 7, "level": "alert" }, { "index": 1, "free_pct": 4, "level": "alert" }]);
         let m = decide(&mut st, "d", &res, &t()).join("");
         assert!(m.contains("GPU 0 剩 7%、GPU 1 剩 4%"), "{m}");
+    }
+
+    #[test]
+    fn the_person_gets_a_system_message_too() {
+        let r = tmp("sysmsg");
+        go(&r, &launch_input(), 1000);
+        let sys = |o: &Option<String>| -> String { serde_json::from_str::<Value>(o.as_deref().unwrap()).unwrap()["systemMessage"].as_str().unwrap().to_string() };
+        put_cache(&r, "ntk@horse", 990, result("warn", 18));
+        let w = go(&r, &prompt(), 1001).0;
+        assert!(sys(&w).contains("ntk@horse") && sys(&w).contains("warn") && sys(&w).contains("18%"), "{}", sys(&w));
+        assert!(ctx(&w).contains("這則只提醒一次"), "Claude keeps its own text");
+        put_cache(&r, "ntk@horse", 990, result("alert", 9));
+        for i in 0..2 {
+            let a = go(&r, &prompt(), 1002 + i).0;
+            assert!(sys(&a).contains("alert") && sys(&a).contains("9%") && sys(&a).contains("GPU 0 剩 7%") && sys(&a).contains("exo-train-1.scope"), "{}", sys(&a));
+            assert!(!sys(&a).contains("處理順序"), "one line only");
+        }
+        let mut k = result("alert", 9); k["units"] = json!([{ "unit": "exo-train-1.scope", "active": false, "killed": "oom" }]);
+        put_cache(&r, "ntk@horse", 990, k);
+        assert!(sys(&go(&r, &prompt(), 1010).0).contains("oom"));
+        // old host tools, once
+        put_cache(&r, "ntk@horse", 1020, result("ok", 50));
+        go(&r, &launch_input(), 1020);
+        put_cache(&r, "ntk@horse", 1020, json!({ "old": true }));
+        assert!(sys(&go(&r, &prompt(), 1021).0).contains("Update host tools"));
+        // quiet: no message of either kind
+        put_cache(&r, "ntk@horse", 1020, result("ok", 50));
+        assert_eq!(go(&r, &prompt(), 1022).0, None);
+    }
+
+    #[test]
+    fn desktop_notification_decision() {
+        let units = vec!["u1".to_string()];
+        let n = |prev: &Value, res: &Value| notify_decision(prev, res, &units, "ntk@horse", &t());
+        let mk = |level: &str, active: bool, killed: Value| { let mut r = result(level, 9); r["units"] = json!([{ "unit": "u1", "active": active, "killed": killed }]); r };
+        let (say, st) = n(&Value::Null, &mk("ok", true, Value::Null));
+        assert!(say.is_empty());
+        let (say, st) = n(&st, &mk("alert", true, Value::Null));
+        assert_eq!(say.len(), 1, "into alert");
+        assert!(say[0].contains("ntk@horse") && say[0].contains("9%"), "{say:?}");
+        let (say, st) = n(&st, &mk("alert", true, Value::Null));
+        assert!(say.is_empty(), "still alert: not again");
+        let (say, st) = n(&st, &mk("warn", true, Value::Null));
+        assert!(say.is_empty());
+        let (say, st) = n(&st, &mk("alert", true, Value::Null));
+        assert_eq!(say.len(), 1, "back to warn, then alert: again");
+        let (say, st) = n(&st, &mk("alert", false, json!("oom")));
+        assert_eq!(say.len(), 1, "killed: its own notice, alert not repeated");
+        assert!(say[0].contains("u1") && say[0].contains("oom"), "{say:?}");
+        let (say, st) = n(&st, &mk("alert", false, json!("oom")));
+        assert!(say.is_empty(), "killed once");
+        assert_eq!(st["level"], "alert");
+        let (say, st2) = n(&st, &json!({ "old": true }));
+        assert!(say.is_empty() && st2["level"] == "alert", "an old exo changes nothing");
+        // through record_answer: remembered in the cache
+        let r = tmp("notify");
+        let mut told = vec![];
+        record_answer(&r, "d", "s1", &units, Some(mk("alert", true, Value::Null)), 100, &t(), &mut |s| told.push(s.to_string()));
+        record_answer(&r, "d", "s1", &units, Some(mk("alert", true, Value::Null)), 400, &t(), &mut |s| told.push(s.to_string()));
+        assert_eq!(told.len(), 1);
     }
 
     #[test]
