@@ -16,7 +16,10 @@ pub fn rows(registry: &str) -> Vec<(String, String)> {
     }).collect()
 }
 
-pub fn run(_stdin: &[u8]) -> Out {
+pub fn run(stdin: &[u8]) -> Out {
+    // After a compaction or /clear the reminders of the other hooks are out of the context: let them speak again.
+    let source = serde_json::from_slice::<serde_json::Value>(stdin).ok().and_then(|v| v["source"].as_str().map(String::from)).unwrap_or_default();
+    if matches!(source.as_str(), "compact" | "clear") { super::hook_state::rearm(&super::hook_state::session_id(stdin)) }
     let reg = super::project_dir().unwrap_or_else(|| PathBuf::from(".")).join("System").join("Skills_Registry.md");
     let Some(rows) = read_text(&reg).map(|r| rows(&r)).filter(|r| !r.is_empty()) else { return Out::quiet() };
     let t = texts("skills_registry_reminder", EMBEDDED);

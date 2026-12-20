@@ -52,6 +52,8 @@ pub fn run(stdin: &[u8]) -> Out {
     let Ok(Value::Object(data)) = serde_json::from_slice::<Value>(stdin) else { return Out::quiet() };
     let Some(cmd) = data.get("tool_input").and_then(|t| t.get("command")).and_then(Value::as_str).filter(|c| !c.is_empty()) else { return Out::quiet() };
     match reminder(cmd, &texts("training_run_reminder", EMBEDDED)) {
+        // the same text (same entry points and fixtures) once per session; another fixture is news
+        Some(r) if !super::hook_state::first_time(&super::hook_state::session_id(stdin), "training_run_reminder", &super::writing_style_reminder::md5_hex(r.as_bytes())) => Out::quiet(),
         Some(r) => Out { stdout: context_json("PreToolUse", &r, ""), ..Out::quiet() },
         None => Out::quiet(),
     }

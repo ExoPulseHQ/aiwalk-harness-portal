@@ -170,7 +170,7 @@ fn shlex_split(s: &str) -> Option<Vec<String>> {
 }
 
 /// tempfile.gettempdir(): the first of TMPDIR, TEMP, TMP, the platform's folders and the cwd that takes a file.
-fn gettempdir() -> R<String> {
+pub(crate) fn gettempdir() -> R<String> {
     let mut dirs: Vec<String> = ["TMPDIR", "TEMP", "TMP"].iter().filter_map(|e| std::env::var_os(e)).map(|v| v.to_string_lossy().into_owned()).filter(|v| !v.is_empty()).collect();
     if cfg!(windows) {
         dirs.push(expanduser(r"~\AppData\Local\Temp"));
@@ -191,7 +191,7 @@ fn gettempdir() -> R<String> {
 }
 
 /// hashlib.md5(...).hexdigest(); ring has no MD5, and this is the only digest the state files need.
-fn md5_hex(data: &[u8]) -> String {
+pub(crate) fn md5_hex(data: &[u8]) -> String {
     const S: [[u32; 4]; 4] = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
     let k: Vec<u32> = (1..=64).map(|i| ((i as f64).sin().abs() * 4294967296.0) as u32).collect();
     let mut h = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
@@ -491,14 +491,16 @@ fn hook(stdin: &[u8]) -> R<String> {
             return Ok(exo_core::root_guard::deny_json(&fill(&super::text(&texts, "star_deny"), &[("file", base), ("n", &n.to_string())])) + "\n");
         }
     }
-    let reminder = || fill(&super::text(&texts, "reminder"), &[("file", base)]);
+    // The full reminder goes in once per (session, class): the repeats are 82 to 90% of what this hook said.
+    let class = if base.ends_with("_Summary.md") { "summary" } else if re(r"_Slide\.(md|html)$").is_match(base).unwrap_or(false) { "slide" } else if re(r"^_.+\.md$").is_match(base).unwrap_or(false) { "primary_log" } else { "other" };
+    let reminder = || super::hook_state::first_time(&session, NAME, class).then(|| fill(&super::text(&texts, "reminder"), &[("file", base)]));
     if re(r"_Report\.(md|html)$").is_match(base).unwrap_or(false) {
-        parts.push(fill(&super::text(&texts, "report_reminder"), &[("file", base)]));
+        if super::hook_state::first_time(&session, NAME, "report") { parts.push(fill(&super::text(&texts, "report_reminder"), &[("file", base)])) }
     } else if [r"_Summary\.md$", r"_Detail\.md$", r"_Slide\.(md|html)$", r"^_.+\.md$"].iter().any(|p| re(p).is_match(base).unwrap_or(false)) {
-        parts.push(reminder());
+        parts.extend(reminder());
     } else if let Some((extra, summary)) = type_reminder(&texts, &fp, &cwd, tool, &ti, &session)? {
         parts.push(extra);
-        if summary { parts.push(reminder()) }
+        if summary { parts.extend(reminder()) }
     }
     if parts.is_empty() { return Ok(String::new()) }
     Ok(format!("{{\"hookSpecificOutput\": {{\"hookEventName\": \"PreToolUse\", \"additionalContext\": {}}}}}\n", py_json(&parts.join("\n\n"))))

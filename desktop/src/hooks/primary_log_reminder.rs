@@ -131,12 +131,14 @@ pub fn run(stdin: &[u8]) -> Out {
             return deny(fill(&text(&t, "deny_new_topic"), &[("headings", &fresh.join("\n")), ("existing", &list.join("\n"))]));
         }
     }
-    let mut reminder = fill(&text(&t, "reminder"), &[("file", base)]);
+    // the rule text once per session; the ownership state below is about this file now, so it always comes
+    let mut reminder = if super::hook_state::first_time(&super::hook_state::session_id(stdin), "primary_log_reminder", "primary_log") { fill(&text(&t, "reminder"), &[("file", base)]) } else { String::new() };
     if let Some(root) = super::project_dir().map(|p| p.to_string_lossy().into_owned()) {
         if Path::new(&fp).exists() {
             reminder += &ownership(&fp, &root, &t).unwrap_or_default();
         }
     }
+    if reminder.is_empty() { return Out::quiet() }
     context(&reminder)
 }
 

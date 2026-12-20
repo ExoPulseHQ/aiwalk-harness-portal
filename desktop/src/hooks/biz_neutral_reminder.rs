@@ -36,7 +36,11 @@ pub fn decide(root: &Path, private: &[String], data: &Value, t: &Value) -> Out {
     let tool = data["tool_name"].as_str().unwrap_or("");
     let ti = &data["tool_input"];
     let deny = |file: &str| Out { stdout: exo_core::root_guard::deny_json(&fill(&text(t, "deny_new_primary"), &[("file", file)])) + "\n", ..Out::quiet() };
-    let remind = |key: &str, folder: &str| Out { stdout: context_json("PreToolUse", &fill(&text(t, key), &[("folder", folder)]), ""), ..Out::quiet() };
+    // once per session and kind (edit or Bash); a deny is never held back
+    let session = data["session_id"].as_str().unwrap_or_default();
+    let remind = |key: &str, folder: &str| if super::hook_state::first_time(session, "biz_neutral_reminder", &format!("{key}:{folder}")) {
+        Out { stdout: context_json("PreToolUse", &fill(&text(t, key), &[("folder", folder)]), ""), ..Out::quiet() }
+    } else { Out::quiet() };
     match tool {
         "Edit" | "Write" | "MultiEdit" => {
             let fp = ti["file_path"].as_str().or_else(|| ti["path"].as_str()).unwrap_or("");
@@ -105,6 +109,12 @@ mod tests {
         assert!(call("Bash", json!({"command": "git -C Business log"})).stdout.is_empty());
         assert!(call("Bash", json!({"command": "ls L1_Sensing/"})).stdout.is_empty());
         assert!(decide(&root, &[], &json!({"tool_name": "Write", "tool_input": {"file_path": abs("Business/_New.md")}}), &t()).stdout.is_empty());
+        // the reminder is said once per session and kind; a deny comes every time
+        let s = format!("biz-{}", std::process::id());
+        let sess = |tool: &str, f: &str| decide(&root, &p, &json!({"session_id": s, "tool_name": tool, "tool_input": {"file_path": abs(f)}}), &t());
+        assert!(sess("Edit", "Business/Notes.md").stdout.contains("additionalContext") && sess("Edit", "Business/Notes.md").stdout.is_empty());
+        assert!(denied(&sess("Write", "Business/_New.md")) && denied(&sess("Write", "Business/_New.md")));
+        super::super::hook_state::rearm(&s);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
