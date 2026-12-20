@@ -22,6 +22,7 @@ pub fn run(stdin: &[u8]) -> Out {
     let fp = field("file_path").or_else(|| field("path")).unwrap_or("");
     let base = basename(fp);
     if !base.ends_with("_Slide.md") { return Out::quiet() }
+    if !super::hook_state::first_time(&super::hook_state::session_id(stdin), "slide_layout_reminder", "slide") { return Out::quiet() }
     let t = texts("slide_layout_reminder", EMBEDDED);
     let mut lines = vec![fill(&text(&t, "header"), &[("file", base)])];
     lines.extend(["rule_grid_heading", "rule_font_size", "rule_two_column", "rule_whole_deck"].map(|k| text(&t, k)));

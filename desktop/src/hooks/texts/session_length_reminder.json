@@ -1,0 +1,3 @@
+{
+  "reminder": "⚠ 這個 session 的 context 已超過 {tokens}k tokens（上限 300–400k，之後每個請求的成本急升）。現在寫好 handoff（目標、已做、未做、檔案位置），開新 session 接手；或先 /compact。這則提醒每個 session 只出現一次。"
+}

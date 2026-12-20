@@ -45,6 +45,7 @@ pub fn run(stdin: &[u8]) -> Out {
     let hits = home_root_targets(&strip_msg(cmd));
     if hits.is_empty() { return Out::quiet() }
     let targets = hits.iter().take(4).map(|t| format!("~/{t}")).collect::<Vec<_>>().join(", ");
+    if !super::hook_state::first_time(&super::hook_state::session_id(stdin), "file_location_reminder", "bash") { return Out::quiet() }
     let t = texts("file_location_reminder", EMBEDDED);
     Out { stdout: context_json("PreToolUse", &fill(&text(&t, "reminder"), &[("targets", &targets)]), ""), ..Out::quiet() }
 }

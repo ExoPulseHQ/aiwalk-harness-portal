@@ -127,11 +127,13 @@ pub fn run(stdin: &[u8]) -> Out {
     let scan = strip_msg(&cmd);
     // code changes are made on lab machines and leave through `exo code push`
     if let Some(out) = review_gate(stdin, &cmd, &scan, &t) { return out }
-    let (push, merge, commit) = (has(&scan, "push"), has(&scan, "merge"), has(&scan, "commit"));
-    let rewrites = ["rebase", "cherry-pick", "revert", "am"].iter().any(|s| has(&scan, s));
-    if !(push || merge || commit || rewrites) { return Out::quiet() }
+    // what the command really runs (command words of each segment), not words that merely appear in it
+    let trig = super::cmd_triggers::triggers(&cmd);
+    if !trig.any() { return Out::quiet() }
+    let (push, merge, commit) = (trig.push, trig.merge, trig.commit);
 
-    let target = lab_target(&scan, &machines()).filter(|_| !cmd.contains("EXO_RAW=1"));
+    let target = lab_target(&scan, &machines()).filter(|_| !cmd.contains("EXO_RAW=1"))
+        .map(|(host, c, p)| (host, c && commit, p && push)).filter(|(_, c, p)| *c || *p);
     if let Some((host, commit, push)) = target {
         let ident = match gh_identity() {
             Some((login, email)) => fill(&text(&t, "ident"), &[("login", &login), ("email", &email)]),
@@ -149,10 +151,10 @@ pub fn run(stdin: &[u8]) -> Out {
     if let (Some(vault), Some((login, email))) = (super::project_dir().filter(|p| p.join("System/vault_rules.json").is_file()), &ident) {
         crate::vaultcli::pin_identity(&vault, login, email);
     }
-    if !(push || merge || commit) { return Out::quiet() }
+    if !trig.remind() { return Out::quiet() }
 
     let mut blocks = vec![text(&t, "header")];
-    if push || commit {
+    if push || commit || trig.other {
         blocks.push(match ident {
             Some((login, email)) => fill(&text(&t, "identity"), &[("login", &login), ("email", &email)]),
             None => text(&t, "identity_unknown"),
@@ -296,6 +298,25 @@ mod tests {
         assert!(!run1(&s, push), "the second goes through");
         let raw = r#"ssh ntk@dragon 'cd r && EXO_RAW=1 git push'"#;
         assert!(run1(&s, raw) && !run1(&s, raw), "a raw push is reviewed once as well");
+    }
+
+    /// Cold start: the whole hook from a fresh stdin payload, as Claude Code sends it for Bash.
+    #[test]
+    fn real_triggers_only_cold() {
+        let call = |c: &str| {
+            let p = serde_json::json!({"hook_event_name":"PreToolUse","session_id":"cold-git","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":c}});
+            run(p.to_string().as_bytes()).stdout
+        };
+        for c in ["echo git commit", "git log --grep commit", "cat <<'EOF'\nrun git push later\nEOF", "grep \"git push\" f", "git status && git diff"] {
+            assert_eq!(call(c), "", "{c}");
+        }
+        for c in ["ssh ntk@ox \"git -C ~/x push\"", "git -c user.name=a commit -m x", "cd x && git merge --no-ff b", "for b in a; do git merge $b; done",
+                  "sh scripts/aiwalk vault ship -m m p", "~/.local/bin/exo code push w"] {
+            assert!(call(c).contains("additionalContext"), "{c}");
+        }
+        // a raw commit sent to a lab machine is still refused, and EXO_RAW=1 still lets it through
+        assert!(call("ssh ntk@dragon \"git commit -am x\"").contains("\"deny\""));
+        assert!(!call("ssh ntk@dragon \"EXO_RAW=1 git commit -am x\"").contains("\"deny\""));
     }
 
     #[test]
