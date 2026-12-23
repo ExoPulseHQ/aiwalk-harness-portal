@@ -18,6 +18,7 @@ mod new_repo_worktree_check;
 mod primary_log_reminder;
 mod pet_waiting;
 mod skill_usage;
+mod slide_questions;
 
 use serde_json::Value;
 use std::io::Read;
@@ -78,6 +79,7 @@ pub fn main(args: &[String]) -> i32 {
         "biz_neutral_reminder" => biz_neutral_reminder::run(&stdin),
         "pet_waiting" => pet_waiting::run(&stdin),
         "skill_usage" => skill_usage::run(&stdin),
+        "slide_questions" => slide_questions::run(&stdin),
         _ => { eprintln!("aiwalk-setup hook: no hook called {name}"); return 2 }
     };
     #[allow(unreachable_code)]
@@ -94,7 +96,7 @@ fn as_bash(stdin: Vec<u8>) -> Vec<u8> {
 }
 
 /// The hooks this build runs, for `--can` and for whoever writes the vault's settings.json.
-pub const NAMES: &[&str] = &["root-only-guard", "file_location_reminder", "skills_registry_reminder", "slide_layout_reminder", "training_run_reminder", "writing_style_reminder", "git_discipline_reminder", "new_repo_worktree_check", "primary_log_reminder", "biz_neutral_reminder", "pet_waiting", "skill_usage"];
+pub const NAMES: &[&str] = &["root-only-guard", "file_location_reminder", "skills_registry_reminder", "slide_layout_reminder", "training_run_reminder", "writing_style_reminder", "git_discipline_reminder", "new_repo_worktree_check", "primary_log_reminder", "biz_neutral_reminder", "pet_waiting", "skill_usage", "slide_questions"];
 
 #[cfg(test)]
 mod powershell {

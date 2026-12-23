@@ -1,0 +1,8 @@
+{
+  "nudge": "You moved off page {page} of `{file}`. Ask the user, in one short line, whether page {page} is final. Do not mark it final yourself. When they say it is, run the final check on that page (Obsidian_Cowork_Guide §Slide 回答使用者問過的問題).",
+  "stop": "These messages from the user are in neither `questions:` nor `excluded:` of the deck's frontmatter. Add each one, a question with its exact words as `ask` and its meaning in context as `means`, anything else under `excluded:`:\n{list}",
+  "deny": "That folder holds the user's messages word for word, which the slide question check compares against. It is read-only for Claude.",
+  "check_system": "You check whether one slide page answers the listed questions. Reply with JSON only: {\"verdicts\":[{\"ask\":\"...\",\"verdict\":\"answered|partly|not\",\"quote\":\"...\"}]}, one entry per question in order. \"answered\" needs a sentence of the page that answers it; \"partly\" one that answers part of it. quote is that sentence copied exactly, or \"\" for not. Judge only from the page text.",
+  "verdicts": "Final check of `{file}` (claude -p on each page alone; two of three decide when one was in doubt):\n{list}\nSet every question that is not answered back to `status: open`, and list those to the user with what each page still lacks. Leave the answered ones final.",
+  "check_failed": "The final check of page {page} could not run (claude -p did not answer). Open one fresh subagent with only that page and its questions instead, as the obsidian-slide skill says."
+}
