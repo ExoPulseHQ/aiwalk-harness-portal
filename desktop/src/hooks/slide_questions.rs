@@ -100,10 +100,13 @@ pub fn entries(doc: &str) -> Vec<String> {
 }
 
 /// The page (cover = 1) holding byte `pos` of the deck, or None inside the frontmatter. Pages are split by `---` lines.
+/// A line that starts a slide: `---` a new section, `--` a slide below it. Page N is the Nth slide in source order.
+fn is_break(l: &str) -> bool { matches!(l.trim_end(), "---" | "--") }
+
 pub fn page_at(doc: &str, pos: usize) -> Option<usize> {
     let body = doc.strip_prefix("---\n").and_then(|r| r.find("\n---\n").map(|i| 4 + i + 5)).unwrap_or(0);
     if pos < body { return None }
-    Some(1 + doc[body..pos.min(doc.len())].lines().filter(|l| l.trim_end() == "---").count())
+    Some(1 + doc[body..pos.min(doc.len())].lines().filter(|l| is_break(l)).count())
 }
 
 fn norm(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
@@ -148,7 +151,7 @@ pub fn questions(doc: &str) -> Vec<Q> {
 pub fn page_text(doc: &str, p: usize) -> String {
     let body = doc.strip_prefix("---\n").and_then(|r| r.find("\n---\n").map(|i| 4 + i + 5)).unwrap_or(0);
     let (mut n, mut out) = (1, vec![]);
-    for l in doc[body.min(doc.len())..].lines() { if l.trim_end() == "---" { n += 1; continue } if n == p { out.push(l) } }
+    for l in doc[body.min(doc.len())..].lines() { if is_break(l) { n += 1; continue } if n == p { out.push(l) } }
     out.join("\n")
 }
 
@@ -369,6 +372,11 @@ mod tests {
         assert_eq!(page_at(DECK, DECK.find("# cover").unwrap()), Some(1));
         assert_eq!(page_at(DECK, DECK.find("B is slower").unwrap()), Some(2));
         assert_eq!(page_at(DECK, DECK.find("page three").unwrap()), Some(3));
+        // a vertical slide is a page too, as the MOST deck numbers them
+        let v = "---\nbg: x\n---\n# one\n---\n# two\n--\n# two below\n---\n# four\n";
+        assert_eq!(page_at(v, v.find("two below").unwrap()), Some(3));
+        assert_eq!(page_at(v, v.find("four").unwrap()), Some(4));
+        assert_eq!(page_text(v, 3), "# two below");
     }
 
     #[test]
