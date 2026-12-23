@@ -15,8 +15,9 @@ jobs:
         include:
           - { os: ubuntu-22.04,   tools: linux-amd64,   args: "" }
           - { os: windows-latest, tools: windows-amd64, args: "" }
-          - { os: macos-latest,   tools: macos-arm64,   args: "--target aarch64-apple-darwin", rust: aarch64-apple-darwin }
-          - { os: macos-latest,   tools: macos-amd64,   args: "--target x86_64-apple-darwin",  rust: x86_64-apple-darwin }
+          # one macOS runner builds both Macs: a second macos-latest leg sat queued and was cancelled unstarted
+          # (v0.3.60, v0.3.61), leaving Intel Macs without an installer. Intel is cross-built in the step after the bundle.
+          - { os: macos-latest,   tools: macos-arm64,   args: "--target aarch64-apple-darwin", rust: "aarch64-apple-darwin,x86_64-apple-darwin" }
     # members may push branches and tags here; only an owner's tag ships a release to everyone's computer
     # ponytail: owners listed by hand (GITHUB_TOKEN cannot read org roles); keep in step with the org's Owners
     if: contains(fromJSON('["eddLai", "gnaixihZ"]'), github.actor)
@@ -65,6 +66,19 @@ jobs:
             On Windows git comes with the app; nothing else is needed. The app is not signed with a paid certificate yet:
             Windows SmartScreen asks once (More info, Run anyway). On macOS, open it once, then System Settings,
             Privacy & Security, Open Anyway.
+          releaseDraft: false
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
+      - name: Intel Mac, on the same runner
+        if: runner.os == 'macOS'
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+          tauriScript: tauri
+          args: --target x86_64-apple-darwin
+          tagName: ${{ github.ref_name }}
+          releaseName: ${{ github.ref_name }} aIwalk System Setup
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-rc') }}
 
