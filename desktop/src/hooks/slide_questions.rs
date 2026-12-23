@@ -4,6 +4,7 @@
 //! - PreToolUse: denies a tool call that names the log folder, so Claude cannot rewrite what the user said (LOCK).
 //! - PostToolUse on an Edit/Write/MultiEdit of a `*_Slide.md`: ties the deck to the session; when an edit lands on
 //!   another page than the last one, tells Claude to ask the user, once per page, whether the page it left is final.
+//!   A Bash command that writes to a `*_Slide.md` (python, sed -i, a redirect...) ties the deck too; its page is unknown.
 //! - The same PostToolUse, when the edit leaves a page whose questions are all `status: final` and that page was not
 //!   checked as it now reads: runs `claude -p` on that page alone (no tools, no user settings, run outside the vault)
 //!   and hands Claude the verdicts. An "answered" whose quote is not on the page counts as not answered; when any
@@ -19,6 +20,42 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const EMBEDDED: &str = include_str!("texts/slide_questions.json");
+/// A shell command that may write a file.
+const WRITERS: &str = r"\b(rm|mv|cp|tee|truncate|dd|python3?|perl|ruby|node)\b|>|\bsed\b[^|;&]*\s-i";
+
+fn writes(cmd: &str) -> bool { fancy_regex::Regex::new(WRITERS).map(|r| r.is_match(cmd).unwrap_or(true)).unwrap_or(true) }
+
+/// The first file called `name` under `dir`, at most `depth` folders down, skipping hidden folders.
+fn find(dir: &Path, name: &str, depth: u8) -> Option<PathBuf> {
+    let mut subs = vec![];
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let n = e.file_name().to_string_lossy().to_string();
+        if n == name && p.is_file() { return Some(p) }
+        if depth > 0 && !n.starts_with('.') && n != "node_modules" && p.is_dir() { subs.push(p) }
+    }
+    subs.iter().find_map(|d| find(d, name, depth - 1))
+}
+
+/// The `*_Slide.md` files a writing shell command names, as existing paths: absolute, from the session's folder, from
+/// a folder the command `cd`s into, else found by name under the session's folder.
+fn bash_slides(cmd: &str, cwd: &Path) -> Vec<String> {
+    if !writes(cmd) { return vec![] }
+    let (Ok(names), Ok(cds)) = (fancy_regex::Regex::new(r#"[^\s"'=<>|;&()$]*_Slide\.md"#), fancy_regex::Regex::new(r#"\bcd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))"#)) else { return vec![] };
+    let dirs: Vec<PathBuf> = cds.captures_iter(cmd).flatten()
+        .filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3)).map(|m| cwd.join(m.as_str()))).collect();
+    let mut out: Vec<String> = vec![];
+    for m in names.find_iter(cmd).flatten() {
+        let n = Path::new(m.as_str());
+        let hit = std::iter::once(cwd.join(n)).chain(dirs.iter().map(|d| d.join(n))).find(|p| p.is_file())
+            .or_else(|| find(cwd, basename(m.as_str()), 4));
+        if let Some(p) = hit.and_then(|p| p.canonicalize().ok()) {
+            let p = p.to_string_lossy().to_string();
+            if !out.contains(&p) { out.push(p) }
+        }
+    }
+    out
+}
 const FOLDER: &str = "aiwalk-slide-questions";
 
 /// The session id as a file name: letters, digits, `-` and `_` only.
@@ -213,6 +250,25 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             if !ti.contains(FOLDER) || !writes { return Out::quiet() }
             let reason = text(&t, "deny");
             Out { stdout: format!("{}\n", json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } })), ..Out::quiet() }
+        }
+        "PostToolUse" if input["tool_name"] == "Bash" => {
+            let cwd = PathBuf::from(input["cwd"].as_str().unwrap_or("."));
+            let fps = bash_slides(input["tool_input"]["command"].as_str().unwrap_or(""), &cwd);
+            if fps.is_empty() { return Out::quiet() }
+            let mut st = state(dir, &s);
+            let mut reports = vec![];
+            for fp in &fps {
+                let Some(doc) = read_text(Path::new(fp)).map(|d| d.replace("\r\n", "\n")) else { continue };
+                if st["decks"][fp].is_null() {
+                    let from = prompts(dir, &s).len().saturating_sub(1);
+                    st["decks"][fp] = json!({ "from": from, "page": null, "asked": [] });
+                }
+                let r = final_checks(&doc, &mut st, fp, &t, ask);
+                if !r.is_empty() { reports.push(r) }
+            }
+            let _ = std::fs::create_dir_all(dir);
+            save(dir, &s, &st);
+            if reports.is_empty() { Out::quiet() } else { Out { stdout: context_json("PostToolUse", &reports.join("\n\n"), ""), ..Out::quiet() } }
         }
         "PostToolUse" => {
             let ti = &input["tool_input"];
@@ -421,6 +477,28 @@ mod tests {
         std::fs::write(&deck, FINAL.replace("22%", "25%")).unwrap();
         let _ = handle_with(&e, &dir, &fake);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 6, "page changed: checked again, and the old quote is gone so all three vote");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slide_written_from_bash_is_tied_cold() {
+        let dir = tmp("bash");
+        let vault = dir.join("vault");
+        std::fs::create_dir_all(vault.join("Proposals/sub")).unwrap();
+        std::fs::write(vault.join("Proposals/sub/Demo_Slide.md"), "---\nbg: x\n---\n# cover\n").unwrap();
+        let cwd = vault.to_string_lossy().to_string();
+        let bash = |c: &str| handle(&ev("PostToolUse", json!({ "tool_name": "Bash", "cwd": cwd, "tool_input": { "command": c } })), &dir);
+        handle(&ev("UserPromptSubmit", json!({ "prompt": "監督式學習跟RL不相衝突？" })), &dir);
+        // reading a slide ties nothing
+        bash("grep -n ENN Proposals/sub/Demo_Slide.md");
+        assert_eq!(handle(&ev("Stop", json!({})), &dir), Out::quiet(), "a read does not tie the deck");
+        // the MOST session's shape: a variable for the name and a cd into a folder, written by python
+        bash("cd \"Proposals/sub\" && F=Demo_Slide.md && python3 - <<'E'\nopen(F,'a').write('x')\nE");
+        let o = handle(&ev("Stop", json!({})), &dir);
+        assert!(o.stdout.contains("\"decision\":\"block\"") && o.stdout.contains("Demo_Slide.md"), "{}", o.stdout);
+        // found by name under the session's folder when the path cannot be read off the command
+        assert_eq!(bash_slides("D=x; cd \"$D\" && sed -i s/a/b/ Demo_Slide.md", &vault).len(), 1);
+        assert!(bash_slides("cat Demo_Slide.md", &vault).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
