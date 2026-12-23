@@ -63,6 +63,9 @@ pub fn text(texts: &Value, key: &str) -> String { texts[key].as_str().unwrap_or_
 /// Claude Code shows instead of running the tool blind.
 pub fn main(args: &[String]) -> i32 {
     let Some(name) = args.first().map(String::as_str) else { eprintln!("usage: aiwalk-setup hook <name>"); return 2 };
+    // `hook version`: this app's version, for the vault plugin to tell an app too old for the vault's hooks. A hook name
+    // because every app from 0.3.0 answers an unknown one with exit 2 and opens no window, so older apps say so too.
+    if name == "version" { println!("{}", env!("CARGO_PKG_VERSION")); return 0 }
     let mut stdin = vec![];
     let _ = std::io::stdin().read_to_end(&mut stdin);
     let stdin = as_bash(stdin);

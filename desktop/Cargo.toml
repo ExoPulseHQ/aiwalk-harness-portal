@@ -1,6 +1,6 @@
 [package]
 name = "aiwalk-setup"
-version = "0.3.63"
+version = "0.3.64"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "aIwalk System Setup, Tauri edition (desktop)"
