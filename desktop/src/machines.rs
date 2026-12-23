@@ -14,7 +14,7 @@ fn app() -> Option<String> {
     crate::lasting_exe().map(|e| e.to_string_lossy().into_owned()).filter(|e| !e.contains('"'))
 }
 
-/// The app's path as the ssh block names it. On Windows a path with a space ("aIwalk System Setup") cannot go into
+/// The app's path as the ssh block names it. On Windows a path with a space ("aIwalk Harness Portal") cannot go into
 /// `Match exec` in a way both Git Bash's ssh and Windows' own read (core exec_program, issue #9), so the block names a
 /// copy at a path without one, %LOCALAPPDATA%\aIwalk\bin\aiwalk-setup.exe, made again when the app changes (size or
 /// time differ). `copy` false only names it (ssh_status compares, and must not write). A copy that cannot be made
@@ -360,7 +360,7 @@ pub fn phone_exec(route: &str, param: &dyn Fn(&str) -> String, body: &[u8]) -> O
     let run = || -> Result<crate::sshc::Out, String> {
         let (user, tunnel) = exo_core::ssh_destination(&dest, crate::access::zone())?;
         let user = user.unwrap_or_else(|| "ntk".into());
-        crate::access::token(&tunnel).map_err(|_| format!("Sign in to {} on the Machines page of aIwalk System Setup first", param("host")))?;
+        crate::access::token(&tunnel).map_err(|_| format!("Sign in to {} on the Machines page of aIwalk Harness Portal first", param("host")))?;
         crate::access::ssh_cert_if_stale(&tunnel)?;
         let secs = param("timeout").parse::<u64>().unwrap_or(60).clamp(5, 3600);
         crate::sshc::exec(&user, &tunnel, &cmd, None, std::time::Duration::from_secs(secs))

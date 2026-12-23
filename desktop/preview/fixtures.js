@@ -57,8 +57,8 @@ window.__fixtures = (scenario, os) => {
     { host: "rooster", repo: "trainer", account: "ops", ready: true, note: "University cluster under a job scheduler", sometimes: false, via: "horse", personal: true, tunnel: none, cert: true, teams: ["docs-l3"] },
   ];
   const REQUESTS = [
-    { number: 41, author: "dee-park", repo: "docs-l4", level: "read", body: "repo: docs-l4\nlevel: read\n\nI need the exo drawings for the controller tuning.\n\n<!-- sent by aIwalk System Setup -->" },
-    { number: 43, author: "fay-ng", repo: "trainer", level: "write", body: "repo: trainer\nlevel: write\n\nTraining runs for the gait study.\n\n<!-- sent by aIwalk System Setup -->" },
+    { number: 41, author: "dee-park", repo: "docs-l4", level: "read", body: "repo: docs-l4\nlevel: read\n\nI need the exo drawings for the controller tuning.\n\n<!-- sent by aIwalk Harness Portal -->" },
+    { number: 43, author: "fay-ng", repo: "trainer", level: "write", body: "repo: trainer\nlevel: write\n\nTraining runs for the gait study.\n\n<!-- sent by aIwalk Harness Portal -->" },
   ];
 
   // what the signed-in account sees: an owner everything, a member only themselves and their own teams
@@ -67,7 +67,7 @@ window.__fixtures = (scenario, os) => {
     people: owner ? PEOPLE : { [ME]: PEOPLE[ME] },
     teams: owner ? TEAMS : TEAMS.filter(t => t.members.includes(ME)).map(t => ({ ...t, members: [ME] })),
     machines: MACHINES,
-    requests: owner ? REQUESTS : [{ number: 44, author: ME, repo: "docs-l2", level: "read", body: "repo: docs-l2\nlevel: read\n\nCurious about the simulation notes.\n\n<!-- sent by aIwalk System Setup -->" }],
+    requests: owner ? REQUESTS : [{ number: 44, author: ME, repo: "docs-l2", level: "read", body: "repo: docs-l2\nlevel: read\n\nCurious about the simulation notes.\n\n<!-- sent by aIwalk Harness Portal -->" }],
   };
   const teamAccess = signedOut
     ? { user: none, name: none, accounts: [], error: "You are not logged in to any GitHub host", vaults: [], scopes: [], guest: false }
@@ -134,7 +134,7 @@ window.__fixtures = (scenario, os) => {
   return {
     // app shell
     platform: os, tools: { git: os === "windows" ? "C:\\tools\\git\\cmd\\git.exe" : "/usr/bin/git", os },
-    legal: { notice: "aIwalk System Setup\nCopyright (C) 2026 aIwalk Co., Ltd.\n\nThis program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3. It is distributed WITHOUT ANY WARRANTY.\n\n\nComponents that belong to others\n\nexample-firmware 1.0 (AGPL-3.0)\n    Its source is in desktop/firmware.",
+    legal: { notice: "aIwalk Harness Portal\nCopyright (C) 2026 aIwalk Co., Ltd.\n\nThis program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3. It is distributed WITHOUT ANY WARRANTY.\n\n\nComponents that belong to others\n\nexample-firmware 1.0 (AGPL-3.0)\n    Its source is in desktop/firmware.",
       license: "GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3, 19 November 2007\n\n" + "Everyone is permitted to copy and distribute verbatim copies of this license document, but changing it is not allowed.\n\n".repeat(30),
       third_party: "2 libraries\n\nexample-lib 1.2.0  |  MIT OR Apache-2.0  |  https://example.com/example-lib\nother-lib 0.4.1  |  MIT  |  https://example.com/other-lib\n\n" + "Permission is hereby granted, free of charge, to any person obtaining a copy of this software.\n\n".repeat(30) },
     update_state: { current: "1.4.0", latest: "1.5.0", newer: true, can: true }, update_install: ok("Downloaded 1.5.0. The installer is starting."),

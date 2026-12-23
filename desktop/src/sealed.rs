@@ -345,7 +345,7 @@ const WELCOME_PAGE: &str = r#"<!doctype html>
 <body><main>
   <h1><span class="mark"></span>Welcome to sealed notes</h1>
   <p>This page is stored in the vault only as ciphertext. You are reading it because your key just unlocked the vault's group key on this computer.</p>
-  <p>Every sealed note in Obsidian opens the same way until you lock, unplug the key that unlocked, or quit aIwalk System Setup.</p>
+  <p>Every sealed note in Obsidian opens the same way until you lock, unplug the key that unlocked, or quit aIwalk Harness Portal.</p>
   <small>.keyring.welcome.html.age, sealed for the group key in .keyring.pub</small>
 </main></body></html>
 "#;
@@ -389,7 +389,7 @@ pub fn sealed_unlock(path: String, pin: String, dev: Option<String>) -> Result<(
     // the keyring opened in the app: the key is asked for the secret of each holder's stanza until one is its own
     let id = crate::agefido::Identity { dev: Some(&d.id), pin: &pin, why: Default::default() };
     // a keyring that cannot be read is not a wrong key: say so (on Android, the app without All files access)
-    let file = std::fs::read(&keyring).map_err(|e| format!("Could not read {KEYRING}: {e}. On Android, give aIwalk System Setup access to all files."))?;
+    let file = std::fs::read(&keyring).map_err(|e| format!("Could not read {KEYRING}: {e}. On Android, give aIwalk Harness Portal access to all files."))?;
     let opened = crate::agefido::decrypt(&id, &file);
     let key = opened.as_deref().map(|t| identities(&String::from_utf8_lossy(t))).unwrap_or_default();
     light(Some(&d.id), (!key.is_empty()) as u8);
@@ -582,6 +582,7 @@ fn keepalive_update() {
 }
 
 /// Windows: where the running app writes its port and token for the plugin (this user's local app data).
+/// The folder keeps the name the app had until 0.3.64.
 #[cfg(windows)]
 fn windows_ticket() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(crate::home).join("aIwalk System Setup").join("sealed.ticket")
@@ -644,18 +645,18 @@ pub fn cli(args: &[String]) -> i32 {
         return 0;
     }
     let (Some("open"), Some(file)) = (args.first().map(String::as_str), args.get(1)) else { eprintln!("usage: aiwalk-setup sealed open <file> | save <file> | seal <file> | wait [file] | key | change-pin"); return 2 };
-    let locked = "Sealed notes are locked: unlock them on Team access in aIwalk System Setup.";
+    let locked = "Sealed notes are locked: unlock them on Team access in aIwalk Harness Portal.";
     let abs = std::path::absolute(file).unwrap_or_else(|_| PathBuf::from(file));
     let Some(mut c) = connect() else { eprintln!("{locked}"); return 3 };
     let mut req = abs.to_string_lossy().into_owned().into_bytes();
     req.push(b'\n');
     let mut reply = Vec::new();
-    if c.write_all(&req).and_then(|_| c.read_to_end(&mut reply)).is_err() { eprintln!("aIwalk System Setup did not answer."); return 1 }
+    if c.write_all(&req).and_then(|_| c.read_to_end(&mut reply)).is_err() { eprintln!("aIwalk Harness Portal did not answer."); return 1 }
     match reply.split_first() {
         Some((b'O', text)) => { let _ = std::io::stdout().write_all(text); 0 }
         Some((b'L', _)) => { eprintln!("{locked}"); 3 }
         Some((_, e)) => { eprintln!("{}", String::from_utf8_lossy(e)); 1 }
-        None => { eprintln!("aIwalk System Setup did not answer."); 1 }
+        None => { eprintln!("aIwalk Harness Portal did not answer."); 1 }
     }
 }
 

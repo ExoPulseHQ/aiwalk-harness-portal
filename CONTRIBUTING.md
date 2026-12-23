@@ -1,6 +1,6 @@
 # Contributing
 
-aIwalk System Setup is released under the GNU Affero General Public License, version 3 (see `LICENSE`). aIwalk Co.,
+aIwalk Harness Portal is released under the GNU Affero General Public License, version 3 (see `LICENSE`). aIwalk Co.,
 Ltd. also offers it under separate commercial terms to those who cannot use the AGPL. For the company to do both, it
 needs the right to license every contribution under either set of terms, so each contributor agrees to the terms
 below once.
@@ -30,4 +30,4 @@ when their author leaves the same comment.
 
 ## Working on the code
 
-Open a branch and a pull request; an owner merges. See `README.md` for the layout and the build.
+Open a branch and a pull request; an owner merges. See `docs/DEVELOPMENT.md` for the layout and the build.

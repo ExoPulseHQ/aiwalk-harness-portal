@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""aIwalk System Setup: gets a new team member's computer and phones ready.
+"""aIwalk Harness Portal: gets a new team member's computer and phones ready.
 
 Module Android Phone: a GNOME panel for the phones on this desk.
 
@@ -718,7 +718,7 @@ class WindowsVmPage(Adw.NavigationPage):
         if vm is None:
             self.body.append(Adw.StatusPage(
                 icon_name="computer-symbolic", title="No Windows VM on this computer yet",
-                description="Creating one from here is the next step of aIwalk System Setup."))
+                description="Creating one from here is the next step of aIwalk Harness Portal."))
             return
 
         head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -1115,7 +1115,7 @@ def shortcut_main(flag):
     """What the desktop shortcuts run: no main window, progress as notifications."""
     vm = WindowsVm.find()
     if vm is None:
-        notify("No Windows VM on this computer yet. Open aIwalk System Setup to create one.")
+        notify("No Windows VM on this computer yet. Open aIwalk Harness Portal to create one.")
         return
     if flag == "--windows-stop":
         if not vm.running:
@@ -1126,14 +1126,14 @@ def shortcut_main(flag):
         return
     password = load_password(vm.user)
     if not password:
-        notify("Set the Windows password in aIwalk System Setup first")
+        notify("Set the Windows password in aIwalk Harness Portal first")
         subprocess.Popen([os.path.realpath(__file__)], start_new_session=True)
         return
     if not vm.running:
         notify("Starting Windows, this takes 1–2 minutes…")
     result = connect_windows(vm, password)
     if result == WRONG_PASSWORD:
-        notify("Windows rejected the saved password. Change it in aIwalk System Setup.")
+        notify("Windows rejected the saved password. Change it in aIwalk Harness Portal.")
         subprocess.Popen([os.path.realpath(__file__)], start_new_session=True)
     elif result:
         notify(result)
@@ -1949,7 +1949,7 @@ MODULES = [  # (page class, sidebar icon)
 
 class MainWindow(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="aIwalk System Setup")
+        super().__init__(application=app, title="aIwalk Harness Portal")
         self.set_default_size(960, 680)
         toasts = Adw.ToastOverlay()
         split = Adw.NavigationSplitView()
@@ -1971,7 +1971,7 @@ class MainWindow(Adw.ApplicationWindow):
         side_view = Adw.ToolbarView()
         side_view.add_top_bar(Adw.HeaderBar())
         side_view.set_content(sidebar_list)
-        split.set_sidebar(Adw.NavigationPage(title="aIwalk System Setup", child=side_view))
+        split.set_sidebar(Adw.NavigationPage(title="aIwalk Harness Portal", child=side_view))
         split.set_content(self.pages[0])
         sidebar_list.select_row(sidebar_list.get_row_at_index(0))
 

@@ -118,7 +118,7 @@ pub fn issue_repo_key(tunnel: String, user: String, host: String, repo: String, 
     let list = crate::github::all(&format!("repos/{repo}/keys")).map_err(|e| format!("Cannot read {repo}'s deploy keys ({e}); an owner of the repo can issue this key"))?;
     if !list.iter().any(|g| g["key"].as_str().is_some_and(|x| body(x) == body(&key))) {
         crate::github::send("POST", &format!("repos/{repo}/keys"), Some(json!({
-            "title": format!("{host} {user} {name} (aIwalk System Setup)"), "key": key, "read_only": false })))
+            "title": format!("{host} {user} {name} (aIwalk Harness Portal)"), "key": key, "read_only": false })))
             .map_err(|e| format!("GitHub did not take the key: {e}"))?;
     }
     let answer = script(&user, &tunnel, &["verify", &name], 40)?["answer"].as_str().unwrap_or_default().to_string();

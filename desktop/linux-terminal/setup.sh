@@ -1,7 +1,7 @@
 #!/bin/sh
-# Claude for Obsidian on this phone. Run once in Android's Linux Terminal, and again after updating aIwalk System Setup:
+# Claude for Obsidian on this phone. Run once in Android's Linux Terminal, and again after updating aIwalk Harness Portal:
 #   sh /mnt/shared/Documents/aIwalk/linux-terminal/setup.sh
-# aIwalk System Setup puts this file here (linuxterm.rs), with aiwalk-claude-vm beside it. It installs what Claude needs
+# aIwalk Harness Portal puts this file here (linuxterm.rs), with aiwalk-claude-vm beside it. It installs what Claude needs
 # that the Terminal's Debian lacks, then `aiwalk-claude-vm install`: exo-claude, and the service Obsidian's Claude pane
 # talks to, started with the VM from then on. It ends with the 6-digit code Obsidian asks for.
 set -e

@@ -69,7 +69,7 @@ fn token() -> Result<String, String> {
         Some((_, t)) => t,
         None => crate::gh(&["auth", "token", "--hostname", "github.com"]).map(|t| t.trim().to_string()).unwrap_or_default(),
     };
-    if t.is_empty() { return Err("not signed in to GitHub: sign in in aIwalk System Setup".into()) }
+    if t.is_empty() { return Err("not signed in to GitHub: sign in in aIwalk Harness Portal".into()) }
     *UNTIL.lock().unwrap() = crate::login::runs_out().unwrap_or(0);
     *kept = Some(t.clone());
     Ok(t)
@@ -174,7 +174,7 @@ pub fn graphql(query: &str) -> Result<String, String> {
 // GitHub's device flow: the app asks for a one-time code, the person enters it at github.com/login/device in any
 // browser, and the app waits for the token. No secret is involved, so the client id below is not one.
 
-/// The team's OAuth App (ExoPulseHQ's is "aIwalk System Setup"), with the device flow switched on: aiwalk.config.json.
+/// The team's OAuth App (ExoPulseHQ's is "aIwalk Harness Portal"), with the device flow switched on: aiwalk.config.json.
 fn client_id() -> &'static str { &crate::config::get().github_client_id }
 /// repo: the vaults and code. read:org: teams. user:email: to tell that the machines' sign-in is the same person.
 pub const SCOPES_MEMBER: &str = "repo read:org user:email";

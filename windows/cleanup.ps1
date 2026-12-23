@@ -1,4 +1,4 @@
-# aIwalk System Setup: Windows VM disk cleanup, run by the aIwalk helper as SYSTEM.
+# aIwalk Harness Portal: Windows VM disk cleanup, run by the aIwalk helper as SYSTEM.
 # ASCII only: Windows PowerShell 5.1 reads .ps1 as ANSI/CP950, non-ASCII breaks parsing.
 $ErrorActionPreference = 'SilentlyContinue'
 

@@ -1235,7 +1235,7 @@ function askForVault(v, orgs) {
   b.onclick = async () => {
     msg.textContent = "";
     try {
-      await working(b, "Sending", () => invoke("request_access", { org: v.repo.split("/")[0], repo: v.repo.split("/")[1], level: "read", note: `Asked from aIwalk System Setup: cannot open ${v.name} yet.` }));
+      await working(b, "Sending", () => invoke("request_access", { org: v.repo.split("/")[0], repo: v.repo.split("/")[1], level: "read", note: `Asked from aIwalk Harness Portal: cannot open ${v.name} yet.` }));
       toast("Request sent to the owners"); loadTeam();
     } catch (e) {
       msg.textContent = /not found|404|could not resolve/i.test(String(e))
@@ -2224,7 +2224,7 @@ async function loadTeam(viewAs) {
   // a Mac running the app from Downloads or the disk image: macOS runs it out of a temporary folder, and anything
   // told where the app is (git, ssh, the vault plugin) cannot find it once it quits
   if (await invoke("misplaced").catch(() => false)) {
-    const w = el("p", "warn"); w.append(icon("circle-alert"), "Move aIwalk System Setup into the Applications folder and open it from there. Opened from Downloads or from the disk image, macOS runs it from a temporary place, and git and the vault plugin cannot find it again once it closes.");
+    const w = el("p", "warn"); w.append(icon("circle-alert"), "Move aIwalk Harness Portal into the Applications folder and open it from there. Opened from Downloads or from the disk image, macOS runs it from a temporary place, and git and the vault plugin cannot find it again once it closes.");
     parts.splice(1, 0, w);
   }
   const org = (s.vaults.find(v => v.access) || {}).access;
@@ -2659,8 +2659,8 @@ async function askGuest(host) {
 // After a guest is let in: what to send them, with a Copy button. The app sends no email.
 function tellGuest(who, host, intern) {
   // an intern has accepted already and reads the shared notes, so the machine is on their Machines page by itself
-  const text = intern ? `In aIwalk System Setup, finish signing in on Team access, then open Machines: ${host} is there. If it is not listed, type ${host} under Add a machine.`
-    : `Accept the GitHub invitation, install aIwalk System Setup, sign in with GitHub, open Machines, add the machine named ${host}.`;
+  const text = intern ? `In aIwalk Harness Portal, finish signing in on Team access, then open Machines: ${host} is there. If it is not listed, type ${host} under Add a machine.`
+    : `Accept the GitHub invitation, install aIwalk Harness Portal, sign in with GitHub, open Machines, add the machine named ${host}.`;
   const box = el("p"), copy = iconButton("copy", "Copy the instructions", "small ghost", true);
   copy.style.marginLeft = "8px";
   copy.onclick = () => navigator.clipboard.writeText(text).then(() => toast("Copied the instructions"), () => toast(text));

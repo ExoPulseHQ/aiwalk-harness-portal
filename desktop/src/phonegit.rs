@@ -1014,7 +1014,7 @@ pub fn vault_send(app: tauri::AppHandle, repo: String, path: String, message: St
 pub fn phone_sync(route: &str, param: &dyn Fn(&str) -> String, body: &[u8]) -> Option<(u16, Vec<u8>)> {
     if !route.starts_with("/sync/") { return None }
     let name = param("vault"); let path = Path::new(SHARED).join(&name);
-    if name.is_empty() || name.contains('/') || name.starts_with('.') || !path.join(".git").exists() { return Some((404, b"This vault is not one aIwalk System Setup downloaded on this phone.".to_vec())) }
+    if name.is_empty() || name.contains('/') || name.starts_with('.') || !path.join(".git").exists() { return Some((404, b"This vault is not one aIwalk Harness Portal downloaded on this phone.".to_vec())) }
     use_token(crate::login::active().map(|(_, t)| t));
     let json = |v: Result<serde_json::Value, String>| match v { Ok(v) => (200, v.to_string().into_bytes()), Err(e) => (400, e.into_bytes()) };
     let done = |text: String| serde_json::json!({ "text": text });
