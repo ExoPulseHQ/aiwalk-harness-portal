@@ -5,6 +5,8 @@
 //! - PostToolUse on an Edit/Write/MultiEdit of a `*_Slide.md`: ties the deck to the session; when an edit lands on
 //!   another page than the last one, tells Claude to ask the user, once per page, whether the page it left is final.
 //!   A Bash command that writes to a `*_Slide.md` (python, sed -i, a redirect...) ties the deck too; its page is unknown.
+//!   A `*_Slide.html` works the same way: its lists are JSON in `<script type="application/json" id="slide-questions">` and
+//!   its page N is the Nth `<section class="slide…">` that opens a line.
 //! - The same PostToolUse, when the edit leaves a page whose questions are all `status: final` and that page was not
 //!   checked as it now reads: runs `claude -p` on that page alone (no tools, no user settings, run outside the vault)
 //!   and hands Claude the verdicts. An "answered" whose quote is not on the page counts as not answered; when any
@@ -41,7 +43,7 @@ fn find(dir: &Path, name: &str, depth: u8) -> Option<PathBuf> {
 /// a folder the command `cd`s into, else found by name under the session's folder.
 fn bash_slides(cmd: &str, cwd: &Path) -> Vec<String> {
     if !writes(cmd) { return vec![] }
-    let (Ok(names), Ok(cds)) = (fancy_regex::Regex::new(r#"[^\s"'=<>|;&()$]*_Slide\.md"#), fancy_regex::Regex::new(r#"\bcd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))"#)) else { return vec![] };
+    let (Ok(names), Ok(cds)) = (fancy_regex::Regex::new(r#"[^\s"'=<>|;&()$]*_Slide\.(?:md|html)"#), fancy_regex::Regex::new(r#"\bcd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))"#)) else { return vec![] };
     let dirs: Vec<PathBuf> = cds.captures_iter(cmd).flatten()
         .filter_map(|c| c.get(1).or(c.get(2)).or(c.get(3)).map(|m| cwd.join(m.as_str()))).collect();
     let mut out: Vec<String> = vec![];
@@ -75,8 +77,32 @@ fn state(dir: &Path, s: &str) -> Value {
 }
 fn save(dir: &Path, s: &str, v: &Value) { let _ = std::fs::write(dir.join(format!("{s}.json")), v.to_string()); }
 
-/// Every `ask` under `questions:` and every item under `excluded:` in the frontmatter.
+/// An html slide (it opens with a tag, where a Markdown deck opens with its `---` frontmatter).
+fn is_html(doc: &str) -> bool { doc.trim_start().starts_with('<') }
+
+/// An html slide's lists: the JSON in `<script type="application/json" id="slide-questions">`.
+fn html_lists(doc: &str) -> Value {
+    fancy_regex::Regex::new(r#"(?is)<script\b[^>]*\bid=["']slide-questions["'][^>]*>(.*?)</script>"#).ok()
+        .and_then(|re| re.captures(doc).ok().flatten())
+        .and_then(|c| serde_json::from_str::<Value>(c.get(1)?.as_str()).ok())
+        .filter(Value::is_object).unwrap_or(json!({}))
+}
+
+/// Where each page of an html slide starts: every `<section … class="slide…">` that opens a line. One named inside a
+/// comment or a script does not open a line, so it is no page.
+fn html_pages(doc: &str) -> Vec<usize> {
+    fancy_regex::Regex::new(r#"(?mi)^[ \t]*<section\b[^>]*\bclass=["']slide\b"#)
+        .map(|re| re.find_iter(doc).flatten().map(|m| m.start()).collect()).unwrap_or_default()
+}
+
+/// Every `ask` under `questions:` and every item under `excluded:` in the frontmatter (an html slide: in its JSON block).
 pub fn entries(doc: &str) -> Vec<String> {
+    if is_html(doc) {
+        let v = html_lists(doc);
+        let asks = v["questions"].as_array().into_iter().flatten().filter_map(|q| q.as_str().or(q["ask"].as_str()));
+        let ex = v["excluded"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        return asks.chain(ex).map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
+    }
     let doc = doc.replace("\r\n", "\n");
     let Some(rest) = doc.strip_prefix("---\n") else { return vec![] };
     let fm = &rest[..rest.find("\n---").unwrap_or(rest.len())];
@@ -104,6 +130,7 @@ pub fn entries(doc: &str) -> Vec<String> {
 fn is_break(l: &str) -> bool { matches!(l.trim_end(), "---" | "--") }
 
 pub fn page_at(doc: &str, pos: usize) -> Option<usize> {
+    if is_html(doc) { let n = html_pages(doc).iter().filter(|&&s| s <= pos).count(); return (n > 0).then_some(n) }
     let body = doc.strip_prefix("---\n").and_then(|r| r.find("\n---\n").map(|i| 4 + i + 5)).unwrap_or(0);
     if pos < body { return None }
     Some(1 + doc[body..pos.min(doc.len())].lines().filter(|l| is_break(l)).count())
@@ -130,6 +157,14 @@ fn unquote(v: &str) -> String {
 
 /// The `questions:` entries, each with its ask, means, page and status.
 pub fn questions(doc: &str) -> Vec<Q> {
+    if is_html(doc) {
+        return html_lists(doc)["questions"].as_array().into_iter().flatten().map(|q| Q {
+            ask: q.as_str().or(q["ask"].as_str()).unwrap_or("").trim().to_string(),
+            means: q["means"].as_str().unwrap_or("").to_string(),
+            page: q["page"].as_u64().map(|p| p as usize).or_else(|| q["page"].as_str()?.trim().parse().ok()),
+            status: q["status"].as_str().unwrap_or("open").to_string(),
+        }).filter(|q| !q.ask.is_empty()).collect();
+    }
     let doc = doc.replace("\r\n", "\n");
     let Some(rest) = doc.strip_prefix("---\n") else { return vec![] };
     let fm = &rest[..rest.find("\n---").unwrap_or(rest.len())];
@@ -149,6 +184,14 @@ pub fn questions(doc: &str) -> Vec<Q> {
 
 /// Page `p`'s text (cover = 1).
 pub fn page_text(doc: &str, p: usize) -> String {
+    if is_html(doc) {
+        let starts = html_pages(doc);
+        let Some(&a) = starts.get(p.wrapping_sub(1)) else { return String::new() };
+        let end = starts.get(p).copied().or_else(|| doc[a..].find("</section>").map(|i| a + i)).unwrap_or(doc.len());
+        let tags = fancy_regex::Regex::new(r"(?s)<[^>]*>").ok();
+        let text = tags.map_or(doc[a..end].to_string(), |re| re.replace_all(&doc[a..end], " ").into_owned());
+        return norm(&text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\""));
+    }
     let body = doc.strip_prefix("---\n").and_then(|r| r.find("\n---\n").map(|i| 4 + i + 5)).unwrap_or(0);
     let (mut n, mut out) = (1, vec![]);
     for l in doc[body.min(doc.len())..].lines() { if is_break(l) { n += 1; continue } if n == p { out.push(l) } }
@@ -276,7 +319,7 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
         "PostToolUse" => {
             let ti = &input["tool_input"];
             let fp = ti["file_path"].as_str().unwrap_or("");
-            if !basename(fp).ends_with("_Slide.md") { return Out::quiet() }
+            if !(basename(fp).ends_with("_Slide.md") || basename(fp).ends_with("_Slide.html")) { return Out::quiet() }
             let Some(doc) = read_text(Path::new(fp)).map(|d| d.replace("\r\n", "\n")) else { return Out::quiet() };
             let mut st = state(dir, &s);
             if st["decks"][fp].is_null() {
@@ -507,6 +550,27 @@ mod tests {
         // found by name under the session's folder when the path cannot be read off the command
         assert_eq!(bash_slides("D=x; cd \"$D\" && sed -i s/a/b/ Demo_Slide.md", &vault).len(), 1);
         assert!(bash_slides("cat Demo_Slide.md", &vault).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_html_slide_cold() {
+        let doc = "<!doctype html><html><head><!-- page N = the Nth <section class=\"slide\"> -->\n<script type=\"application/json\" id=\"slide-questions\">\n{\"questions\": [{\"ask\": \"為什麼慢\", \"means\": \"B 為什麼比 A 慢\", \"page\": 2, \"status\": \"final\"}], \"excluded\": [\"字放大\"]}\n</script></head><body>\n<section class=\"slide cover\" id=\"c\"><h1>cover</h1></section>\n  <section class=\"slide\" id=\"b\" data-sub>\n<h2>two</h2><p>B 比 A 慢 22%。</p>\n</section>\n<script>// <section class=\"slide\"></script>\n</body></html>";
+        assert_eq!(entries(doc), vec!["為什麼慢", "字放大"]);
+        let qs = questions(doc);
+        assert_eq!((qs[0].page, qs[0].status.as_str(), qs[0].means.as_str()), (Some(2), "final", "B 為什麼比 A 慢"));
+        assert_eq!(page_at(doc, doc.find("B 比 A").unwrap()), Some(2));
+        assert_eq!(page_at(doc, doc.find("slide-questions").unwrap()), None, "the head is no page");
+        assert_eq!(page_text(doc, 2), "two B 比 A 慢 22%。");
+        // Stop holds an html slide to the user's words like a Markdown one
+        let dir = tmp("html");
+        let deck = dir.join("Demo_Slide.html");
+        std::fs::write(&deck, doc).unwrap();
+        let fp = deck.to_string_lossy().to_string();
+        for p in ["為什麼慢", "圖二的單位是什麼"] { handle(&ev("UserPromptSubmit", json!({ "prompt": p })), &dir); }
+        let mut st = json!({ "decks": {} }); st["decks"][&fp] = json!({ "from": 0, "page": null, "asked": [] }); save(&dir, "s1", &st);
+        let o = handle(&ev("Stop", json!({})), &dir);
+        assert!(o.stdout.contains("圖二的單位是什麼") && !o.stdout.contains("為什麼慢"), "{}", o.stdout);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
