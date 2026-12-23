@@ -23,7 +23,7 @@ for p in pkgs:
             found = True
     if not found: bare.append(name)
 
-out = ["Other people's work inside aIwalk System Setup: the Rust libraries",
+out = ["Other people's work inside aIwalk Harness Portal: the Rust libraries",
        "Written by desktop/third_party.py from Cargo.lock. The other components are in the file NOTICE.", "",
        f"{len(pkgs)} libraries", ""]
 for p in pkgs:

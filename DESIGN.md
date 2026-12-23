@@ -1,4 +1,4 @@
-# aIwalk System Setup: design system
+# aIwalk Harness Portal: design system
 
 The approved look of the desktop app (`desktop/ui/`), signed off by the client ("UI OK") on 2026-10-05.
 The values below live in `desktop/ui/app.css`; this file says what they are and why. Read it before any visual or UI change.
@@ -123,3 +123,4 @@ Short and functional: 150ms background and shadow on buttons, rows and tiles; 24
 - 2026-10-05: Guest mode (outside teams on single machines) reuses existing patterns only: guests are interns whose one repo is the requests repo, marked with the `server` glyph beside the intern's cap; a guest's Team access is the badge plus one row to Machines; "Not let in" is a deviation (`s-bad`, words kept); the owner's outside-the-team dialog reuses the invite panel's labelled fields.
 - 2026-10-05: The SSH button reuses existing patterns only: an icon-only `square-terminal` button in the machine's heading beside the state glyph (shown while the machine is up or a sign-in away, and only where the app can start a terminal: `platform` is linux, macos or windows), and one `spec hw` line in the card with the command and Copy; a failed launch puts its sentence (`warn`) above that line.
 - 2026-12-07: The copyright line reuses existing patterns only: a quiet rail item with the `info` icon at the foot of the sidebar ("© 2026 aIwalk Co., Ltd.", 12px, rail-muted; the icon alone in the 56px rail, its words in the tooltip; under the version on a phone), opening a sheet whose one scrolling part is the text in the mono face. The sheet's three buttons choose the text (Copyright, Licence, Other people's work); the one shown is disabled.
+- 2026-12-24: The app is called "aIwalk Harness Portal" (until 0.3.64 "aIwalk System Setup"); the sidebar shows "aIwalk" with "Harness Portal" under it. The whole system it belongs to is the "Agentic R&D Logbook" (README).

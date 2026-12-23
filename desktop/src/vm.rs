@@ -270,7 +270,7 @@ fn notify(text: &str) {
 
 /// What the desktop shortcuts run: no window, progress as notifications.
 pub fn shortcut_main(flag: &str) {
-    let Some(vm) = find() else { return notify("No Windows VM on this computer yet. Open aIwalk System Setup to create one.") };
+    let Some(vm) = find() else { return notify("No Windows VM on this computer yet. Open aIwalk Harness Portal to create one.") };
     if flag == "--windows-stop" {
         if !vm.running { return notify("Windows is already off") }
         notify("Shutting down Windows (up to 2 minutes)…");
@@ -278,12 +278,12 @@ pub fn shortcut_main(flag: &str) {
     }
     let open_app = || { let _ = std::env::current_exe().map(|e| crate::cmd(e).spawn()); };
     let Some(password) = load_password(&vm.user) else {
-        notify("Set the Windows password in aIwalk System Setup first");
+        notify("Set the Windows password in aIwalk Harness Portal first");
         return open_app();
     };
     if !vm.running { notify("Starting Windows, this takes 1–2 minutes…") }
     match connect(&vm, &password, &|_| {}) {
-        Err(e) if e == WRONG_PASSWORD => { notify("Windows rejected the saved password. Change it in aIwalk System Setup."); open_app() }
+        Err(e) if e == WRONG_PASSWORD => { notify("Windows rejected the saved password. Change it in aIwalk Harness Portal."); open_app() }
         Err(e) => notify(&e),
         Ok(()) => {}
     }

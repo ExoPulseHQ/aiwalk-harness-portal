@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "aIwalk System Setup",
+  "productName": "aIwalk Harness Portal",
   "identifier": "com.aiwalk.setup",
   "build": {
     "frontendDist": "ui"
@@ -9,7 +9,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "aIwalk System Setup",
+        "title": "aIwalk Harness Portal",
         "width": 980,
         "height": 720
       }
@@ -41,7 +41,32 @@
       "deb": {
         "depends": [
           "git"
+        ],
+        "provides": [
+          "a-iwalk-system-setup"
+        ],
+        "conflicts": [
+          "a-iwalk-system-setup"
+        ],
+        "replaces": [
+          "a-iwalk-system-setup"
         ]
+      },
+      "rpm": {
+        "provides": [
+          "a-iwalk-system-setup"
+        ],
+        "obsoletes": [
+          "a-iwalk-system-setup"
+        ]
+      }
+    },
+    "windows": {
+      "wix": {
+        "upgradeCode": "c3934d06-ce6b-50de-8537-d415f627c8b5"
+      },
+      "nsis": {
+        "installerHooks": "windows-installer.nsh"
       }
     }
   }

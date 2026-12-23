@@ -1,4 +1,4 @@
-# aIwalk System Setup
+# aIwalk Harness Portal
 
 ## Design system
 

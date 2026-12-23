@@ -181,15 +181,15 @@ fn token_for_ssh(host: &str) -> Result<String, String> {
         let text = "Your sign-in to the team's machines has run out. A browser page is open to sign in again; then repeat what you were doing.";
         // ponytail: Windows gets the browser page with no notification beside it; add a toast if people miss why it opened
         #[cfg(all(unix, not(target_os = "macos")))]
-        { let _ = crate::cmd("notify-send").args(["-a", "aIwalk System Setup", "Sign in again", text]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
+        { let _ = crate::cmd("notify-send").args(["-a", "aIwalk Harness Portal", "Sign in again", text]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
         #[cfg(target_os = "macos")]
-        { let _ = crate::cmd("osascript").args(["-e", &format!("display notification {text:?} with title \"aIwalk System Setup\" subtitle \"Sign in again\"")]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
+        { let _ = crate::cmd("osascript").args(["-e", &format!("display notification {text:?} with title \"aIwalk Harness Portal\" subtitle \"Sign in again\"")]).stdout(Stdio::null()).stderr(Stdio::null()).status(); }
         if let Ok(exe) = std::env::current_exe() {
             let _ = crate::cmd(exe).args(["--access-login", enroll()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         }
         return Err(text.into())   // what ssh shows in the terminal
     }
-    if ran_out && screen { return Err("Your sign-in to the team's machines has run out. Sign in on the browser page that opened a few minutes ago, or from aIwalk System Setup.".into()) }
+    if ran_out && screen { return Err("Your sign-in to the team's machines has run out. Sign in on the browser page that opened a few minutes ago, or from aIwalk Harness Portal.".into()) }
     kept
 }
 

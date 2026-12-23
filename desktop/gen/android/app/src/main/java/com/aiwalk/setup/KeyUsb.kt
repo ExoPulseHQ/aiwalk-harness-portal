@@ -62,7 +62,7 @@ object KeyUsb {
     if (!m.hasPermission(d)) {
       val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
       m.requestPermission(d, PendingIntent.getBroadcast(app, 0, Intent("com.aiwalk.setup.USB").setPackage(app!!.packageName), flags))
-      return "Allow aIwalk System Setup to use the key in Android's question, then try again."
+      return "Allow aIwalk Harness Portal to use the key in Android's question, then try again."
     }
     val conn = m.openDevice(d) ?: return "Android would not open the key."
     if (!conn.claimInterface(iface, true)) { conn.close(); return "Another app is using the key." }

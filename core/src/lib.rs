@@ -349,6 +349,7 @@ pub fn ssh_block(machines: &[Machine], app: &str) -> String {
 }
 
 pub fn with_ssh_block(config: &str, block: &str) -> String {
+    // the markers keep the name the app had until 0.3.64, or a config written then would get a second block
     let start = config.find("# >>> aIwalk System Setup");
     let end = config.find("# <<< aIwalk System Setup").and_then(|i| config[i..].find('\n').map(|n| i + n + 1));
     match (start, end) {
@@ -379,7 +380,7 @@ pub fn merge_rights(collaborators: &[Value]) -> (Vec<String>, Vec<String>) {
 
 /// An access request travels as an issue; the body carries what is asked for, the author is who asks.
 pub fn request_body(repo: &str, level: &str, note: &str) -> String {
-    format!("repo: {repo}\nlevel: {level}\n\n{note}\n\n<!-- sent by aIwalk System Setup -->")
+    format!("repo: {repo}\nlevel: {level}\n\n{note}\n\n<!-- sent by aIwalk Harness Portal -->")
 }
 
 /// (repo, level) from a request body; None unless both are there and level is read or write.
@@ -465,7 +466,7 @@ pub fn is_age_public_key(k: &str) -> bool {
 
 /// An age-key request carries only the public key; the issue's author is who it belongs to.
 pub fn age_request_body(public_key: &str) -> String {
-    format!("age-key: {public_key}\n\n<!-- sent by aIwalk System Setup; the private key never leaves the computer -->")
+    format!("age-key: {public_key}\n\n<!-- sent by aIwalk Harness Portal; the private key never leaves the computer -->")
 }
 
 pub fn parse_age_request(body: &str) -> Option<String> {
@@ -486,14 +487,14 @@ pub fn with_recipient(text: &str, login: &str, key: Option<&str>) -> String {
     if let Some(k) = key { list.push((login.into(), k.into())) }
     list.sort();
     let body: String = list.iter().map(|(w, k)| format!("{w} {k}\n")).collect();
-    format!("# Who can decrypt this repo: GitHub login and age public key. Changed by aIwalk System Setup;\n\
+    format!("# Who can decrypt this repo: GitHub login and age public key. Changed by aIwalk Harness Portal;\n\
              # .sops.yaml is generated from this file.\n{body}")
 }
 
 /// .sops.yaml encrypting every file to every recipient.
 pub fn sops_config(recipients: &[(String, String)]) -> String {
     let keys: Vec<&str> = recipients.iter().map(|(_, k)| k.as_str()).collect();
-    format!("# Generated from recipients.txt by aIwalk System Setup; edit that file instead.\ncreation_rules:\n  - age: >-\n      {}\n", keys.join(",\n      "))
+    format!("# Generated from recipients.txt by aIwalk Harness Portal; edit that file instead.\ncreation_rules:\n  - age: >-\n      {}\n", keys.join(",\n      "))
 }
 
 /// What `user` may see: org owners see everyone (for View as), anyone else only their own grants.
@@ -907,13 +908,13 @@ mod tests {
 
     #[test]
     fn a_translocated_mac_app_names_its_copy_in_applications() {
-        let t = "/private/var/folders/ab/T/AppTranslocation/1F2E/d/aIwalk System Setup.app/Contents/MacOS/aiwalk-setup";
-        let installed = "/Applications/aIwalk System Setup.app/Contents/MacOS/aiwalk-setup";
+        let t = "/private/var/folders/ab/T/AppTranslocation/1F2E/d/aIwalk Harness Portal.app/Contents/MacOS/aiwalk-setup";
+        let installed = "/Applications/aIwalk Harness Portal.app/Contents/MacOS/aiwalk-setup";
         assert_eq!(super::lasting_app_path(t, "/Users/jo", |p| p == installed).as_deref(), Some(installed));
         assert_eq!(super::lasting_app_path(t, "/Users/jo", |p| p.starts_with("/Users/jo/Applications/")).as_deref(),
-                   Some("/Users/jo/Applications/aIwalk System Setup.app/Contents/MacOS/aiwalk-setup"));
+                   Some("/Users/jo/Applications/aIwalk Harness Portal.app/Contents/MacOS/aiwalk-setup"));
         assert_eq!(super::lasting_app_path(t, "/Users/jo", |_| false), None);
-        assert_eq!(super::lasting_app_path("/Volumes/aIwalk System Setup/aIwalk System Setup.app/Contents/MacOS/aiwalk-setup", "/Users/jo", |_| false), None);
+        assert_eq!(super::lasting_app_path("/Volumes/aIwalk Harness Portal/aIwalk Harness Portal.app/Contents/MacOS/aiwalk-setup", "/Users/jo", |_| false), None);
         assert_eq!(super::lasting_app_path(installed, "/Users/jo", |_| false).as_deref(), Some(installed));
         assert_eq!(super::lasting_app_path("/usr/bin/aiwalk-setup", "/home/jo", |_| false).as_deref(), Some("/usr/bin/aiwalk-setup"));
     }
@@ -953,10 +954,10 @@ mod tests {
 
     #[test]
     fn the_macos_command_file_quotes_every_word_for_sh() {
-        let argv = super::ssh_argv("/Applications/aIwalk System Setup.app/Contents/MacOS/it's 100% «好»", "ntk", "ssh-otter.example.org");
+        let argv = super::ssh_argv("/Applications/aIwalk Harness Portal.app/Contents/MacOS/it's 100% «好»", "ntk", "ssh-otter.example.org");
         let f = super::command_file(&argv);
         assert_eq!(f, "#!/bin/sh\nrm -f \"$0\"; rmdir \"$(dirname \"$0\")\" 2>/dev/null\n\
-                       exec '/Applications/aIwalk System Setup.app/Contents/MacOS/it'\\''s 100% «好»' 'ssh' '--session' 'ntk@ssh-otter.example.org'\n");
+                       exec '/Applications/aIwalk Harness Portal.app/Contents/MacOS/it'\\''s 100% «好»' 'ssh' '--session' 'ntk@ssh-otter.example.org'\n");
         // sh itself reads the words back exactly
         if std::path::Path::new("/bin/sh").exists() {
             let words = argv.iter().map(|a| super::sh_quote(a)).collect::<Vec<_>>().join(" ");
@@ -1232,8 +1233,8 @@ mod tests {
             && signed.contains("CertificateFile ~/.cloudflared/ssh-host-20.example.com-cf_key-cert.pub") && !signed.contains("Host host-20"), "{signed}");
         assert_eq!(super::exec_program(r"C:\Users\a\AppData\Local\aIwalk\bin\aiwalk-setup.exe", true),
             "C:/Users/a/AppData/Local/aIwalk/bin/aiwalk-setup.exe", "Windows: no space, so no quotes for sh and cmd.exe to disagree on");
-        assert_eq!(super::exec_program(r"C:\Program Files\aIwalk System Setup\aiwalk-setup.exe", true),
-            r"'C:\Program Files\aIwalk System Setup\aiwalk-setup.exe'", "a space left: single quotes, which Git Bash's ssh reads");
+        assert_eq!(super::exec_program(r"C:\Program Files\aIwalk Harness Portal\aiwalk-setup.exe", true),
+            r"'C:\Program Files\aIwalk Harness Portal\aiwalk-setup.exe'", "a space left: single quotes, which Git Bash's ssh reads");
         let block = ssh_block(&machines(rules), "/opt/aiwalk-setup");
         assert_eq!(block.matches("Host ").count(), 1, "one alias per tunnelled machine: {block}");
         assert!(block.contains("HostName ssh-host-20.example.com") && block.contains("\"/opt/aiwalk-setup\" --ssh-proxy %h"));

@@ -47,7 +47,7 @@ pub fn update_state() -> serde_json::Value {
 pub fn open_release(tag: String) -> Result<(), String> {
     if !tag.strip_prefix('v').is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')) { return Err("not a release".into()) }
     let url = if cfg!(target_os = "android") {
-        format!("https://github.com/{}/releases/download/{tag}/aIwalk.System.Setup_{}_android_arm64.apk", repo(), &tag[1..])
+        format!("https://github.com/{}/releases/download/{tag}/aIwalk.Harness.Portal_{}_android_arm64.apk", repo(), &tag[1..])
     } else { format!("https://github.com/{}/releases/tag/{tag}", repo()) };
     crate::open_url(&url);
     Ok(())
@@ -72,7 +72,7 @@ pub fn update_install(app: tauri::AppHandle, tag: String) -> Result<String, Stri
         // Tauri's NSIS installer: /P shows progress only, /R starts the app again when done
         "windows" => { cmd(&file).args(["/P", "/R"]).spawn().map_err(|e| e.to_string())?; app.exit(0); Ok("Installing".into()) }
         "mac" => {
-            // .../aIwalk System Setup.app/Contents/MacOS/aiwalk-setup: the bundle is two folders above the program's folder
+            // .../aIwalk Harness Portal.app/Contents/MacOS/aiwalk-setup: the bundle is two folders above the program's folder
             let bundle = crate::here().ancestors().nth(2).map(std::path::PathBuf::from).filter(|p| p.extension().is_some_and(|e| e == "app"))
                 .ok_or("This copy is not inside an .app, so it cannot replace itself; install the new one from the Releases page")?;
             let parent = bundle.parent().ok_or("The app has no folder around it")?;

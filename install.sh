@@ -34,7 +34,7 @@ mkdir -p "$HOME/.local/share/icons/hicolor/scalable/apps" "$HOME/.local/share/ap
 cp "$DEST/icon.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 cat > "$HOME/.local/share/applications/$APP_ID.desktop" <<DESK
 [Desktop Entry]
-Name=aIwalk System Setup
+Name=aIwalk Harness Portal
 Comment=Set up a new team member: Android phone, Windows VM
 Exec=$DEST/aiwalk-setup
 Icon=$APP_ID
@@ -52,7 +52,7 @@ fi
 gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 
-echo "Installed to $DEST. Open \"aIwalk System Setup\" from the app menu or the desktop."
+echo "Installed to $DEST. Open \"aIwalk Harness Portal\" from the app menu or the desktop."
 if ! id -nG | grep -qw plugdev; then
   echo "If a USB-connected phone does not show up, run once:"
   echo "  sudo apt install android-sdk-platform-tools-common && sudo usermod -aG plugdev $USER"

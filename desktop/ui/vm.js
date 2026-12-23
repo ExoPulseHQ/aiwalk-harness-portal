@@ -85,7 +85,7 @@ async function refreshVm() {
   page.replaceChildren(el("h1", null, "Windows VM"));
   if (!vm) {
     const e = el("div", "empty");
-    e.append(el("h2", null, "No Windows VM on this computer yet"), el("p", null, "Creating one from here is the next step of aIwalk System Setup."));
+    e.append(el("h2", null, "No Windows VM on this computer yet"), el("p", null, "Creating one from here is the next step of aIwalk Harness Portal."));
     return page.append(e);
   }
   // the page opens with on or off (what it is asked first, so it keeps its word) and the VM's size

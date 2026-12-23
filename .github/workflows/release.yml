@@ -1,4 +1,4 @@
-# Builds aIwalk System Setup for every desktop OS on a version tag (v0.1.0, ...) and publishes the installers as a
+# Builds aIwalk Harness Portal for every desktop OS on a version tag (v0.1.0, ...) and publishes the installers as a
 # GitHub Release. Each runner first puts MinGit into desktop/tools/ on Windows,
 # checksums verified, so a new member's computer needs none of them.
 name: release
@@ -54,7 +54,7 @@ jobs:
           args: ${{ matrix.args }}
           tagName: ${{ github.ref_name }}
           # the version first: the Releases page cuts long names short in its list
-          releaseName: ${{ github.ref_name }} aIwalk System Setup
+          releaseName: ${{ github.ref_name }} aIwalk Harness Portal
           releaseBody: |
             Install the file for your computer:
             - Windows: the `.msi` or `-setup.exe`
@@ -78,7 +78,7 @@ jobs:
           tauriScript: tauri
           args: --target x86_64-apple-darwin
           tagName: ${{ github.ref_name }}
-          releaseName: ${{ github.ref_name }} aIwalk System Setup
+          releaseName: ${{ github.ref_name }} aIwalk Harness Portal
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-rc') }}
 
@@ -183,6 +183,8 @@ jobs:
           for m in devices open send recv; do
             grep -q "name *: '$m'" "$RUNNER_TEMP/keyusb.txt" || { echo "::error::KeyUsb.$m is missing from the APK"; exit 1; }
           done
+          cp "$apk" "$RUNNER_TEMP/aIwalk.Harness.Portal_${version}_android_arm64.apk"
+          # phones with 0.3.64 or older ask for the file under the name the app had then
           cp "$apk" "$RUNNER_TEMP/aIwalk.System.Setup_${version}_android_arm64.apk"
           rm -f gen/android/keystore.properties "$RUNNER_TEMP/release.jks"
       - name: Add it to the release

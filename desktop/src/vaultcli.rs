@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// Printed for a command this does not know.
 const USAGE: &str = r#"The vault's tools, run in the vault's folder.
 
-The commit identity is the GitHub account signed in to aIwalk System Setup, never the local git config, so what
+The commit identity is the GitHub account signed in to aIwalk Harness Portal, never the local git config, so what
 Team access shows and what lands in history are one and the same:
 
     user.name  = <login>
@@ -92,7 +92,7 @@ fn identity() -> (String, String) {
             let email = format!("{}+{login}@users.noreply.github.com", u["id"]);
             (login, email)
         }
-        _ => die("✗ not signed in to GitHub (sign in in aIwalk System Setup); refusing to commit under a local git identity"),
+        _ => die("✗ not signed in to GitHub (sign in in aIwalk Harness Portal); refusing to commit under a local git identity"),
     }
 }
 

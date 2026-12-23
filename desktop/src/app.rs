@@ -124,7 +124,7 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 /// Puts the bundled git (Windows: MinGit) ahead of PATH for this app and everything it starts, so a new
 /// member's computer needs neither. Bundles sit next to the binary (Linux folder, Windows), or in Contents/Resources (Mac).
 fn use_bundled_tools() {
-    let roots = [here(), here().join("../Resources"), here().join("../lib/aIwalk System Setup")];
+    let roots = [here(), here().join("../Resources"), here().join("../lib/aIwalk Harness Portal")];
     let dirs: Vec<PathBuf> = roots.iter().map(|r| r.join("tools/git/cmd"))
         .filter(|d| d.is_dir()).collect();
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -406,12 +406,12 @@ fn approve_request(org: String, number: u64, repo: Option<String>, level: Option
         None => github::send("PUT", &format!("repos/{org}/{repo}/collaborators/{login}"),
                              Some(serde_json::json!({ "permission": if level == "write" { "push" } else { "pull" } })))?,
     };
-    close_issue(&issues, number, "completed", Some("Approved in aIwalk System Setup."))
+    close_issue(&issues, number, "completed", Some("Approved in aIwalk Harness Portal."))
 }
 
 #[tauri::command(async)]
 fn decline_request(org: String, number: u64) -> Result<(), String> {
-    close_issue(&format!("{org}/{}", requests()), number, "not_planned", Some("Declined in aIwalk System Setup."))
+    close_issue(&format!("{org}/{}", requests()), number, "not_planned", Some("Declined in aIwalk Harness Portal."))
 }
 
 // ---------------------------------------------------------------- Terms
@@ -450,7 +450,7 @@ fn terms_state() -> Option<serde_json::Value> {
 fn terms_accept(org: String, version: u32) -> Result<(), String> {
     let repo = format!("{org}/{}", requests());
     let issue = github::send("POST", &format!("repos/{repo}/issues"), Some(serde_json::json!({
-        "title": terms_title(version), "body": format!("terms: {version}\n\nAccepted in aIwalk System Setup.") })))?;
+        "title": terms_title(version), "body": format!("terms: {version}\n\nAccepted in aIwalk Harness Portal.") })))?;
     // closed at once: it is a record, not something for the owners to act on
     if let Some(n) = issue["number"].as_u64() { let _ = close_issue(&repo, n, "completed", None); }
     Ok(())
@@ -591,7 +591,7 @@ pub fn run() {
         .setup(|app| { let _ = APP.set(app.handle().clone()); sealed::serve_phone(); Ok(()) })
         .invoke_handler(handlers())
         .run(tauri::generate_context!())
-        .expect("error while starting aIwalk System Setup");
+        .expect("error while starting aIwalk Harness Portal");
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -651,8 +651,8 @@ fn main() {
             None => {
                 // one line, the reason first: the vault plugin shows the last line of this to the person
                 match secrets::why_not("github") {
-                    Some(e) => eprintln!("the sign-in kept on this computer could not be read ({e}): open aIwalk System Setup once and allow it"),
-                    None => eprintln!("not signed in to GitHub: sign in in aIwalk System Setup"),
+                    Some(e) => eprintln!("the sign-in kept on this computer could not be read ({e}): open aIwalk Harness Portal once and allow it"),
+                    None => eprintln!("not signed in to GitHub: sign in in aIwalk Harness Portal"),
                 }
                 std::process::exit(1)
             }
@@ -849,7 +849,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(handlers())
         .build(tauri::generate_context!())
-        .expect("error while starting aIwalk System Setup")
+        .expect("error while starting aIwalk Harness Portal")
         // desktop forwards are ssh processes; none outlives the app
         .run(|_, event| if let tauri::RunEvent::Exit = event { machines::close_all(); sealed::sealed_lock(None) });
 }

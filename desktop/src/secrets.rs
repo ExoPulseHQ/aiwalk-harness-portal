@@ -26,7 +26,7 @@ mod imp {
         let ss = SecretService::connect(EncryptionType::Dh).map_err(|e| e.to_string())?;
         let c = ss.get_default_collection().map_err(|e| e.to_string())?;
         if c.is_locked().unwrap_or(false) { c.unlock().map_err(|e| e.to_string())? }
-        c.create_item(&format!("aIwalk System Setup: {key}"), attrs(key), secret.as_bytes(), true, "text/plain").map(|_| ()).map_err(|e| e.to_string())
+        c.create_item(&format!("aIwalk Harness Portal: {key}"), attrs(key), secret.as_bytes(), true, "text/plain").map(|_| ()).map_err(|e| e.to_string())
     }
     fn forget_here(key: &str) {
         let Ok(ss) = SecretService::connect(EncryptionType::Dh) else { return };
@@ -36,6 +36,7 @@ mod imp {
 
 #[cfg(any(target_os = "macos", windows))]
 mod imp {
+    // the service keeps the name the app had until 0.3.64: every sign-in already kept on a computer is filed under it
     fn entry(key: &str) -> Result<keyring::Entry, String> { keyring::Entry::new("aIwalk System Setup", key).map_err(|e| e.to_string()) }
     pub fn load(key: &str) -> Option<String> { entry(key).ok()?.get_password().ok() }
     pub fn save(key: &str, secret: &str) -> Result<(), String> { entry(key)?.set_password(secret).map_err(|e| e.to_string()) }

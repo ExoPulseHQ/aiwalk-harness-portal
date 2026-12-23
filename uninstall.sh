@@ -7,4 +7,4 @@ rm -f "$HOME/.local/share/applications/$APP_ID".*desktop "$DESKTOP_DIR/$APP_ID".
       "$HOME/.local/share/icons/hicolor/scalable/apps/$APP_ID".*.svg \
       "$HOME/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
-echo "Removed aIwalk System Setup."
+echo "Removed aIwalk Harness Portal."

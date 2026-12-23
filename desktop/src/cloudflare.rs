@@ -43,7 +43,7 @@ mod store {
         let ss = SecretService::connect(EncryptionType::Dh).map_err(|e| e.to_string())?;
         let c = ss.get_default_collection().map_err(|e| e.to_string())?;
         if c.is_locked().unwrap_or(false) { c.unlock().map_err(|e| e.to_string())? }
-        let label = if what == "token" { "aIwalk System Setup: Cloudflare" } else { "aIwalk System Setup: Cloudflare team key" };
+        let label = if what == "token" { "aIwalk Harness Portal: Cloudflare" } else { "aIwalk Harness Portal: Cloudflare team key" };
         c.create_item(label, attrs(what), secret.as_bytes(), true, "text/plain").map(|_| ()).map_err(|e| e.to_string())
     }
     fn forget_here(what: &'static str) {
