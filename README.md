@@ -1,5 +1,7 @@
 <h1 align="center">Agentic R&D Logbook</h1>
 
+<p align="center"><img src="docs/flyer/row0.png" alt="不要用 AI 像打飛機一樣，打完就忘了自己做了什麼。Don't play AI like a shooter: game over, and you forget what you did. An arcade screen: a squinting player on a gamepad flies a small plane that shoots down notes one by one; tokens 9999999, memory 0."></p>
+
 <p align="center"><img src="docs/flyer/row1.png" alt="Agentic R&amp;D Logbook. Your agent runs your servers, clusters and PCs, to your will, together with your teammates’ agents. Pet: many agents at once; which one needs you? They say “My feature is done”, “My slides are done”, “Please check Gait/Result.md”, and wear gear from the pet shop. Skill Tree: how do you keep your teammates motivated?"></p>
 
 <p align="center"><img src="docs/flyer/row2.png" alt="Milestones: who is overloaded, what is late, and who gets everyone in one room? Workload in numbers; the delay mail with who should meet and how late it is; the page where each person ticks their busy hours. A pet in a suit shouts: Come out! Criteria meeting!"></p>
