@@ -35,7 +35,7 @@ mod tests {
     #[test]
     fn the_notice_says_what_the_agpl_asks_an_interface_to_show() {
         for part in ["Copyright (C) 2026 aIwalk Co., Ltd.", "WITHOUT ANY WARRANTY", "redistribute it", "GNU Affero General", "LICENSE",
-            "github.com/ExoPulseHQ/aiwalk-system-setup-portal", "never part of a commercial licence"] {
+            "github.com/ExoPulseHQ/aiwalk-harness-portal", "never part of a commercial licence"] {
             assert!(NOTICE.contains(part), "the notice lost: {part}");
         }
         assert!(LICENSE.contains("GNU AFFERO GENERAL PUBLIC LICENSE"));

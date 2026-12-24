@@ -11,8 +11,11 @@
 //!   checked as it now reads: runs `claude -p` on that page alone (no tools, no user settings, run outside the vault)
 //!   and hands Claude the verdicts. An "answered" whose quote is not on the page counts as not answered; when any
 //!   question is not plainly answered, two more runs vote and two of three decide (WALL, SCHEMA, VOTE).
-//! - Stop: every prompt since the deck was tied must appear in its frontmatter, in a `questions:` entry's `ask` or in
-//!   `excluded:`. One that does not blocks the turn and is listed (GATE); nothing missing, nothing said.
+//! - Stop: only for a deck written since the last Stop, so work on something else is never held to a slide. The prompts of
+//!   the turns that wrote the deck must appear in its frontmatter, in a `questions:` entry's `ask` or in `excluded:`; one
+//!   that does not blocks the turn and is listed (GATE). The prompts of the turns in between are shown once with them, for
+//!   Claude to pick out any that asked about the deck. Nothing missing, nothing said.
+//! Prompts Claude Code writes itself (a background task's notice, another session's message) are not the user's: not logged.
 //! A missing or broken file, input that is not JSON: say nothing, exit 0.
 
 use super::pycompat::{basename, context_json, dumps_str, fill, read_text};
@@ -58,6 +61,26 @@ fn bash_slides(cmd: &str, cwd: &Path) -> Vec<String> {
     }
     out
 }
+/// Whether the file changed since the user's last prompt (the log's own time; 2 s of slack for disks that keep whole
+/// seconds). A shell command that only reads a slide (`grep … 2>/dev/null`, a Python script) looks like a writing one.
+fn changed_since_prompt(fp: &str, log: &Path) -> bool {
+    let at = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (at(Path::new(fp)), at(log)) { (Some(f), Some(l)) => f + std::time::Duration::from_secs(2) >= l, _ => true }
+}
+
+/// Notes that the deck was written in the turn of the session's last prompt, tying it to the session the first time.
+fn touch(st: &mut Value, fp: &str, prompts: usize) {
+    let now = prompts.saturating_sub(1);
+    if st["decks"][fp].is_null() { st["decks"][fp] = json!({ "from": now, "page": null, "asked": [] }) }
+    let d = &mut st["decks"][fp];
+    d["dirty"] = json!(true);
+    if !d["worked"].is_array() { d["worked"] = json!([]) }
+    if let Some(w) = d["worked"].as_array_mut().filter(|w| !w.contains(&json!(now))) { w.push(json!(now)) }
+}
+
+/// How the prompts that Claude Code writes itself begin.
+const NOT_THE_USER: [&str; 5] = ["<task-notification>", "<cross-session-message", "<agent-message", "<teammate-message", "[SYSTEM NOTIFICATION"];
+
 const FOLDER: &str = "aiwalk-slide-questions";
 
 /// The session id as a file name: letters, digits, `-` and `_` only.
@@ -281,7 +304,7 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
     match input["hook_event_name"].as_str().unwrap_or("") {
         "UserPromptSubmit" => {
             let p = input["prompt"].as_str().unwrap_or("");
-            if p.trim().is_empty() || std::fs::create_dir_all(dir).is_err() { return Out::quiet() }
+            if p.trim().is_empty() || NOT_THE_USER.iter().any(|n| p.trim_start().starts_with(n)) || std::fs::create_dir_all(dir).is_err() { return Out::quiet() }
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(format!("{s}.log"))) { let _ = writeln!(f, "{}", dumps_str(p)); }
             Out::quiet()
         }
@@ -299,16 +322,15 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
         }
         "PostToolUse" if input["tool_name"] == "Bash" => {
             let cwd = PathBuf::from(input["cwd"].as_str().unwrap_or("."));
-            let fps = bash_slides(input["tool_input"]["command"].as_str().unwrap_or(""), &cwd);
+            let log = dir.join(format!("{s}.log"));
+            let mut fps = bash_slides(input["tool_input"]["command"].as_str().unwrap_or(""), &cwd);
+            fps.retain(|f| changed_since_prompt(f, &log));
             if fps.is_empty() { return Out::quiet() }
             let mut st = state(dir, &s);
             let mut reports = vec![];
             for fp in &fps {
                 let Some(doc) = read_text(Path::new(fp)).map(|d| d.replace("\r\n", "\n")) else { continue };
-                if st["decks"][fp].is_null() {
-                    let from = prompts(dir, &s).len().saturating_sub(1);
-                    st["decks"][fp] = json!({ "from": from, "page": null, "asked": [] });
-                }
+                touch(&mut st, fp, prompts(dir, &s).len());
                 let r = final_checks(&doc, &mut st, fp, &t, ask);
                 if !r.is_empty() { reports.push(r) }
             }
@@ -322,10 +344,7 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             if !(basename(fp).ends_with("_Slide.md") || basename(fp).ends_with("_Slide.html")) { return Out::quiet() }
             let Some(doc) = read_text(Path::new(fp)).map(|d| d.replace("\r\n", "\n")) else { return Out::quiet() };
             let mut st = state(dir, &s);
-            if st["decks"][fp].is_null() {
-                let from = prompts(dir, &s).len().saturating_sub(1);
-                st["decks"][fp] = json!({ "from": from, "page": null, "asked": [] });
-            }
+            touch(&mut st, fp, prompts(dir, &s).len());
             // where the edit landed: the line Claude Code reports in its patch, else the first place the new text appears
             let line = input["tool_response"]["structuredPatch"].as_array().and_then(|h| h.first()?["newStart"].as_u64());
             let new = ti["new_string"].as_str().or_else(|| ti["edits"].as_array()?.last()?["new_string"].as_str()).filter(|n| !n.trim().is_empty());
@@ -360,21 +379,33 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             let mut st = state(dir, &s);
             let Some(decks) = st["decks"].as_object().cloned() else { return Out::quiet() };
             let all = prompts(dir, &s);
-            let mut lines = vec![];
-            for (fp, d) in decks {
-                let Some(doc) = read_text(Path::new(&fp)) else { continue };
-                let from = (d["from"].as_u64().unwrap_or(0) as usize).min(all.len());
-                for m in missing(&all[from..], &entries(&doc)) { lines.push(format!("- {}: 「{}」", basename(&fp), short(&m))) }
+            let (mut lines, mut look) = (vec![], vec![]);
+            for (fp, d) in decks.iter().filter(|(_, d)| d["dirty"] == true) {
+                let Some(doc) = read_text(Path::new(fp)) else { continue };
+                let es = entries(&doc);
+                let worked = |i: usize| d["worked"].as_array().is_some_and(|w| w.contains(&json!(i)));
+                let shown = d["shown"].as_u64().unwrap_or(0) as usize;
+                for (i, p) in all.iter().enumerate().skip(d["from"].as_u64().unwrap_or(0) as usize) {
+                    if !worked(i) && i < shown { continue }
+                    for m in missing(std::slice::from_ref(p), &es) {
+                        if worked(i) { &mut lines } else { &mut look }.push(format!("- {}: 「{}」", basename(fp), short(&m)))
+                    }
+                }
+                st["decks"][fp]["shown"] = json!(all.len());
             }
             let key = lines.join("\n");
             // already blocked for exactly these and Claude is answering that block: let the turn end instead of looping
-            if lines.is_empty() || (input["stop_hook_active"] == true && st["blocked"] == key.as_str()) {
-                if st["blocked"] != "" { st["blocked"] = json!(""); save(dir, &s, &st) }
+            if (lines.is_empty() && look.is_empty()) || (input["stop_hook_active"] == true && look.is_empty() && st["blocked"] == key.as_str()) {
+                st["blocked"] = json!("");
+                for fp in decks.keys() { st["decks"][fp]["dirty"] = json!(false) }
+                save(dir, &s, &st);
                 return Out::quiet()
             }
             st["blocked"] = json!(key);
             save(dir, &s, &st);
-            Out { stdout: format!("{}\n", json!({ "decision": "block", "reason": fill(&text(&t, "stop"), &[("list", &key)]) })), ..Out::quiet() }
+            let part = |k: &str, l: &[String]| if l.is_empty() { None } else { Some(fill(&text(&t, k), &[("list", &l.join("\n"))])) };
+            let reason = [part("stop", &lines), part("look", &look)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+            Out { stdout: format!("{}\n", json!({ "decision": "block", "reason": reason })), ..Out::quiet() }
         }
         _ => Out::quiet(),
     }
@@ -438,7 +469,7 @@ mod tests {
         let fp = deck.to_string_lossy().to_string();
         for p in ["那 B 呢", "幫我把字放大", "圖二的單位是什麼"] { handle(&ev("UserPromptSubmit", json!({ "prompt": p })), &dir); }
         // tied on the turn of the first prompt: the three prompts above it all count
-        let mut st = json!({ "decks": {} }); st["decks"][&fp] = json!({ "from": 0, "page": null, "asked": [] }); save(&dir, "s1", &st);
+        let mut st = json!({ "decks": {} }); st["decks"][&fp] = json!({ "from": 0, "page": null, "asked": [], "dirty": true, "worked": [0, 1, 2] }); save(&dir, "s1", &st);
         let out = handle(&ev("Stop", json!({})), &dir);
         assert!(out.stdout.contains("\"decision\":\"block\""), "{}", out.stdout);
         assert!(out.stdout.contains("圖二的單位是什麼") && !out.stdout.contains("幫我把字放大"));
@@ -553,6 +584,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Cold case: after one slide turn the session works on other things; those turns are left alone, and the next edit of
+    /// the deck shows their prompts once.
+    #[test]
+    fn other_work_is_not_held_to_the_slide_cold() {
+        let dir = tmp("scope");
+        let deck = dir.join("Demo_Slide.md");
+        std::fs::write(&deck, DECK).unwrap();
+        let fp = deck.to_string_lossy().to_string();
+        let say = |p: &str| handle(&ev("UserPromptSubmit", json!({ "prompt": p })), &dir);
+        let edit = || handle(&ev("PostToolUse", json!({ "tool_name": "Edit", "tool_input": { "file_path": fp, "new_string": "B is slower" } })), &dir);
+        let stop = |active: bool| handle(&ev("Stop", json!({ "stop_hook_active": active })), &dir);
+        say("那 B 呢"); edit();
+        assert_eq!(stop(false), Out::quiet());
+        say("把疊圖上傳到 Drive");
+        assert_eq!(stop(false), Out::quiet(), "a turn that did not write the deck");
+        say("圖二的單位是什麼");
+        assert_eq!(stop(false), Out::quiet());
+        say("<task-notification> <task-id>b1</task-id>");
+        assert_eq!(prompts(&dir, "s1").len(), 3, "Claude Code's own notice is not the user's");
+        // back on the deck: this turn's prompt must be listed, the ones in between are shown for a look
+        say("標題改短"); edit();
+        let o = stop(false).stdout;
+        let (must, look) = o.split_once("other work").expect("both parts");
+        assert!(must.contains("標題改短") && !must.contains("Drive"), "{o}");
+        assert!(look.contains("把疊圖上傳到 Drive") && look.contains("圖二的單位是什麼"), "{o}");
+        // the deck now lists this turn's prompt; the shown ones need no entry and never come back
+        std::fs::write(&deck, DECK.replace("excluded:\n", "excluded:\n  - \"標題改短\"\n")).unwrap(); edit();
+        assert_eq!(stop(true), Out::quiet());
+        say("標題改短"); edit();
+        assert_eq!(stop(false), Out::quiet());
+        // an ignored block is not raised again by unrelated turns, only by the next edit
+        say("換個底色"); edit();
+        assert!(stop(false).stdout.contains("換個底色"));
+        assert_eq!(stop(true), Out::quiet());
+        say("查一下 GPU");
+        assert_eq!(stop(false), Out::quiet());
+        say("標題改短"); edit();
+        assert!(stop(false).stdout.contains("換個底色"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reading_a_slide_with_a_redirect_ties_nothing_cold() {
+        let dir = tmp("read");
+        let deck = dir.join("Demo_Slide.md");
+        std::fs::write(&deck, DECK).unwrap();
+        std::fs::File::options().write(true).open(&deck).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        let bash = |c: &str| handle(&ev("PostToolUse", json!({ "tool_name": "Bash", "cwd": dir.to_string_lossy(), "tool_input": { "command": c } })), &dir);
+        handle(&ev("UserPromptSubmit", json!({ "prompt": "查一下數字" })), &dir);
+        bash("grep -n B Demo_Slide.md 2>/dev/null");
+        assert_eq!(handle(&ev("Stop", json!({})), &dir), Out::quiet());
+        std::fs::write(&deck, DECK).unwrap();
+        bash("python3 fix.py Demo_Slide.md");
+        assert!(handle(&ev("Stop", json!({})), &dir).stdout.contains("block"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_html_slide_cold() {
         let doc = "<!doctype html><html><head><!-- page N = the Nth <section class=\"slide\"> -->\n<script type=\"application/json\" id=\"slide-questions\">\n{\"questions\": [{\"ask\": \"為什麼慢\", \"means\": \"B 為什麼比 A 慢\", \"page\": 2, \"status\": \"final\"}], \"excluded\": [\"字放大\"]}\n</script></head><body>\n<section class=\"slide cover\" id=\"c\"><h1>cover</h1></section>\n  <section class=\"slide\" id=\"b\" data-sub>\n<h2>two</h2><p>B 比 A 慢 22%。</p>\n</section>\n<script>// <section class=\"slide\"></script>\n</body></html>";
@@ -568,7 +656,7 @@ mod tests {
         std::fs::write(&deck, doc).unwrap();
         let fp = deck.to_string_lossy().to_string();
         for p in ["為什麼慢", "圖二的單位是什麼"] { handle(&ev("UserPromptSubmit", json!({ "prompt": p })), &dir); }
-        let mut st = json!({ "decks": {} }); st["decks"][&fp] = json!({ "from": 0, "page": null, "asked": [] }); save(&dir, "s1", &st);
+        let mut st = json!({ "decks": {} }); st["decks"][&fp] = json!({ "from": 0, "page": null, "asked": [], "dirty": true, "worked": [0, 1, 2] }); save(&dir, "s1", &st);
         let o = handle(&ev("Stop", json!({})), &dir);
         assert!(o.stdout.contains("圖二的單位是什麼") && !o.stdout.contains("為什麼慢"), "{}", o.stdout);
         let _ = std::fs::remove_dir_all(&dir);

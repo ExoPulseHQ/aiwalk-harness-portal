@@ -16,7 +16,7 @@ if [ -s "$here/aiwalk-claude-vm" ]; then cp "$here/aiwalk-claude-vm" "$tmp"
 else
   # an app built without it (a build on a computer): the same version from the release
   echo "Downloading aiwalk-claude-vm $version..."
-  curl -fL -o "$tmp" "https://github.com/ExoPulseHQ/aiwalk-system-setup-portal/releases/download/v$version/aiwalk-claude-vm_${version}_linux_arm64"
+  curl -fL -o "$tmp" "https://github.com/ExoPulseHQ/aiwalk-harness-portal/releases/download/v$version/aiwalk-claude-vm_${version}_linux_arm64"
 fi
 chmod +x "$tmp"
 # the vault: the one named here, or the first folder beside this one that Obsidian has opened

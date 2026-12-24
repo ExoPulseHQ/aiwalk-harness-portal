@@ -1,9 +1,9 @@
 {
   "about": "The team this build serves. Read at build and compiled in; another team edits this file and builds its own app. See desktop/src/config.rs.",
   "github_client_id": "Ov23libbDrZ77FJNDo4L",
-  "update_repo": "ExoPulseHQ/aiwalk-system-setup-portal",
+  "update_repo": "ExoPulseHQ/aiwalk-harness-portal",
   "requests_repo": "exo-access-requests",
-  "intern_repos": ["aiwalk-system-setup-portal", "exo-access-requests", "exo-book", "exo-papers"],
+  "intern_repos": ["aiwalk-harness-portal", "exo-access-requests", "exo-book", "exo-papers"],
   "cloudflare": {
     "zone": ".aiwalkcorp.com",
     "enroll": "enroll.aiwalkcorp.com",
