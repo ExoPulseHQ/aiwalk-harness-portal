@@ -11,6 +11,8 @@
 //!   checked as it now reads: runs `claude -p` on that page alone (no tools, no user settings, run outside the vault)
 //!   and hands Claude the verdicts. An "answered" whose quote is not on the page counts as not answered; when any
 //!   question is not plainly answered, two more runs vote and two of three decide (WALL, SCHEMA, VOTE).
+//! - Stop also checks every question marked `answered` with a `claude -p` that did not write the page, given the user's
+//!   words only, and sets the failed ones back to `open` in the deck (the writer does not grade itself).
 //! - Stop: only for a deck written since the last Stop, so work on something else is never held to a slide. The prompts of
 //!   the turns that wrote the deck must appear in its frontmatter, in a `questions:` entry's `ask` or in `excluded:`; one
 //!   that does not blocks the turn and is listed (GATE). The prompts of the turns in between are shown once with them, for
@@ -247,10 +249,10 @@ pub fn vote(runs: &[Vec<(String, String)>]) -> Vec<(String, String)> {
 }
 
 /// The checker: `claude -p` on one page, no tools and no user settings, from a folder outside the vault so the vault's
-/// hooks and CLAUDE.md stay out. Measured 2026-12-23: about 1.4k tokens and 5 s a page. None when claude cannot run.
+/// hooks and CLAUDE.md stay out. Haiku by choice: on 36 verdicts (2026-12-24) it missed 3 (sonnet 1) and passed no unanswered question; about 5 s a page. None when claude cannot run.
 fn claude_check(system: &str, prompt: &str, cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("claude")
-        .args(["-p", "--model", "sonnet", "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
+        .args(["-p", "--model", "haiku", "--system-prompt", system, "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
                "--no-session-persistence", "--setting-sources", "project", "--output-format", "json", prompt])
         .current_dir(cwd).env_remove("CLAUDE_PROJECT_DIR").stdin(std::process::Stdio::null()).output().ok()?;
     serde_json::from_slice::<Value>(&out.stdout).ok()?["result"].as_str().map(str::to_string)
@@ -258,8 +260,75 @@ fn claude_check(system: &str, prompt: &str, cwd: &Path) -> Option<String> {
 
 type Checker<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
 
+/// The verdicts on one page's questions; None when the checker cannot run. The checker gets the user's own words only
+/// (the ask and the two messages before it), never `means`: that is the writer's wording and can shrink the question.
+fn judge(text: &str, on: &[Q], said: &[String], ask: Checker) -> Option<Vec<(String, String)>> {
+    let list: String = on.iter().enumerate().map(|(i, q)| {
+        let a = norm(&q.ask);
+        let at = said.iter().position(|p| { let p = norm(p); !p.is_empty() && (p.contains(&a) || a.contains(&p)) });
+        let before = at.map_or(String::new(), |n| said[n.saturating_sub(2)..n].iter().map(|p| short(&norm(p))).collect::<Vec<_>>().join(" / "));
+        format!("{}. ask: {}{}\n", i + 1, q.ask, if before.is_empty() { before } else { format!(" | the user said just before: {before}") })
+    }).collect();
+    let prompt = format!("Page:\n{text}\n\nQuestions:\n{list}");
+    let mut runs = vec![verdicts(&ask(&prompt)?, on, text)];
+    if runs[0].iter().any(|v| v.0 != "answered") {
+        let more: Vec<Option<String>> = std::thread::scope(|sc| { let hs: Vec<_> = (0..2).map(|_| sc.spawn(|| ask(&prompt))).collect(); hs.into_iter().map(|h| h.join().ok().flatten()).collect() });
+        runs.extend(more.into_iter().flatten().map(|r| verdicts(&r, on, text)));
+    }
+    Some(vote(&runs))
+}
+
+/// The deck with the i-th `questions:` entry's `answered` set back to `open`.
+fn reopen(doc: &str, i: usize) -> Option<String> {
+    let (start, end) = if is_html(doc) {
+        let a = doc.find("id=\"slide-questions\"")?;
+        (a, a + doc[a..].find("</script>")?)
+    } else { (0, 4 + doc.get(4..)?.find("\n---")?) };
+    let entry = fancy_regex::Regex::new(if is_html(doc) { r#""ask"\s*:"# } else { r#"(?m)^\s*-\s*ask:"# }).ok()?;
+    let at: Vec<usize> = entry.find_iter(&doc[start..end]).flatten().map(|m| start + m.start()).collect();
+    let (a, b) = (*at.get(i)?, at.get(i + 1).copied().unwrap_or(end));
+    let status = fancy_regex::Regex::new(r#"(status["']?\s*:\s*["']?)answered"#).ok()?;
+    let c = status.captures(&doc[a..b]).ok()??;
+    let (from, to) = (a + c.get(1)?.end(), a + c.get(0)?.end());
+    Some(format!("{}open{}", &doc[..from], &doc[to..]))
+}
+
+/// `answered` is the writer's own claim: every such question is checked by a checker that did not write the page, and one
+/// that fails goes back to `open` in the deck. The verdict stands until the page changes, so re-marking it does nothing.
+/// Returns one line per question reopened.
+fn answer_checks(st: &mut Value, fp: &str, said: &[String], ask: Checker) -> Vec<String> {
+    use std::hash::{Hash, Hasher};
+    let Some(doc) = read_text(Path::new(fp)) else { return vec![] };
+    let qs = questions(&doc);
+    let key = |q: &Q| { let mut h = std::collections::hash_map::DefaultHasher::new(); (q.page.map(|p| page_text(&doc.replace("\r\n", "\n"), p)), &q.ask).hash(&mut h); format!("{:x}", h.finish()) };
+    let claimed: Vec<(usize, &Q)> = qs.iter().enumerate().filter(|(_, q)| q.status == "answered" && q.page.is_some()).collect();
+    let mut pages: Vec<usize> = claimed.iter().filter(|(_, q)| st["decks"][fp]["verdict"][key(q)].is_null()).filter_map(|(_, q)| q.page).collect();
+    pages.sort(); pages.dedup();
+    let judged: Vec<(Vec<Q>, Option<Vec<(String, String)>>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = pages.iter().map(|&p| {
+            let on: Vec<Q> = claimed.iter().filter(|(_, q)| q.page == Some(p)).map(|(_, q)| (*q).clone()).collect();
+            let text = page_text(&doc.replace("\r\n", "\n"), p);
+            sc.spawn(move || { let v = judge(&text, &on, said, ask); (on, v) })
+        }).collect();
+        hs.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    for (on, v) in judged {
+        for (q, (v, _)) in on.iter().zip(v.unwrap_or_default()) { st["decks"][fp]["verdict"][key(q)] = json!(v) }
+    }
+    let (mut new, mut lines) = (doc.clone(), vec![]);
+    for (i, q) in claimed {
+        let v = st["decks"][fp]["verdict"][key(q)].as_str().unwrap_or("answered").to_string();
+        if v == "answered" { continue }
+        let Some(d) = reopen(&new, i) else { continue };
+        new = d;
+        lines.push(format!("- {} page {} 「{}」: {v}", basename(fp), q.page.unwrap_or(0), short(&q.ask)));
+    }
+    if new != doc && std::fs::write(fp, new).is_err() { lines.clear() }
+    lines
+}
+
 /// The final check of every page left with all its questions final and not yet checked as it now reads.
-fn final_checks(doc: &str, st: &mut Value, fp: &str, t: &Value, ask: Checker) -> String {
+fn final_checks(doc: &str, st: &mut Value, fp: &str, t: &Value, said: &[String], ask: Checker) -> String {
     use std::hash::{Hash, Hasher};
     let qs = questions(doc);
     let mut pages: Vec<usize> = qs.iter().filter_map(|q| q.page).collect();
@@ -270,18 +339,11 @@ fn final_checks(doc: &str, st: &mut Value, fp: &str, t: &Value, ask: Checker) ->
         if !on.iter().all(|q| q.status == "final") { continue }
         let text = page_text(doc, p);
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&text, on.iter().map(|q| (&q.ask, &q.means)).collect::<Vec<_>>()).hash(&mut h);
+        (&text, on.iter().map(|q| &q.ask).collect::<Vec<_>>()).hash(&mut h);
         let key = format!("{:x}", h.finish());
         if st["decks"][fp]["checked"][p.to_string()] == key.as_str() { continue }
-        let list: String = on.iter().enumerate().map(|(i, q)| format!("{}. ask: {} | means: {}\n", i + 1, q.ask, q.means)).collect();
-        let prompt = format!("Page:\n{text}\n\nQuestions:\n{list}");
-        let Some(first) = ask(&prompt) else { lines.push(fill(&super::text(t, "check_failed"), &[("page", &p.to_string())])); continue };
-        let mut runs = vec![verdicts(&first, &on, &text)];
-        if runs[0].iter().any(|v| v.0 != "answered") {
-            let more: Vec<Option<String>> = std::thread::scope(|sc| { let hs: Vec<_> = (0..2).map(|_| sc.spawn(|| ask(&prompt))).collect(); hs.into_iter().map(|h| h.join().ok().flatten()).collect() });
-            runs.extend(more.into_iter().flatten().map(|r| verdicts(&r, &on, &text)));
-        }
-        for (q, (v, quote)) in on.iter().zip(vote(&runs)) {
+        let Some(judged) = judge(&text, &on, said, ask) else { lines.push(fill(&super::text(t, "check_failed"), &[("page", &p.to_string())])); continue };
+        for (q, (v, quote)) in on.iter().zip(judged) {
             lines.push(format!("- page {p} 「{}」: {v}{}", q.ask, if quote.is_empty() { String::new() } else { format!(" (\"{}\")", short(&quote)) }));
         }
         st["decks"][fp]["checked"][p.to_string()] = json!(key);
@@ -331,7 +393,7 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             for fp in &fps {
                 let Some(doc) = read_text(Path::new(fp)).map(|d| d.replace("\r\n", "\n")) else { continue };
                 touch(&mut st, fp, prompts(dir, &s).len());
-                let r = final_checks(&doc, &mut st, fp, &t, ask);
+                let r = final_checks(&doc, &mut st, fp, &t, &prompts(dir, &s), ask);
                 if !r.is_empty() { reports.push(r) }
             }
             let _ = std::fs::create_dir_all(dir);
@@ -365,7 +427,7 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
                 }
                 d["page"] = json!(p);
             }
-            let report = final_checks(&doc, &mut st, fp, &t, ask);
+            let report = final_checks(&doc, &mut st, fp, &t, &prompts(dir, &s), ask);
             if !report.is_empty() {
                 let before = serde_json::from_str::<Value>(&out.stdout).ok().and_then(|v| v["hookSpecificOutput"]["additionalContext"].as_str().map(str::to_string));
                 let ctx = before.map_or(report.clone(), |b| format!("{b}\n\n{report}"));
@@ -380,7 +442,9 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             let Some(decks) = st["decks"].as_object().cloned() else { return Out::quiet() };
             let all = prompts(dir, &s);
             let (mut lines, mut look) = (vec![], vec![]);
+            let mut reopened = vec![];
             for (fp, d) in decks.iter().filter(|(_, d)| d["dirty"] == true) {
+                reopened.extend(answer_checks(&mut st, fp, &all, ask));
                 let Some(doc) = read_text(Path::new(fp)) else { continue };
                 let es = entries(&doc);
                 let worked = |i: usize| d["worked"].as_array().is_some_and(|w| w.contains(&json!(i)));
@@ -395,7 +459,9 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             }
             let key = lines.join("\n");
             // already blocked for exactly these and Claude is answering that block: let the turn end instead of looping
-            if (lines.is_empty() && look.is_empty()) || (input["stop_hook_active"] == true && look.is_empty() && st["blocked"] == key.as_str()) {
+            // reopened questions are announced once; a turn that is already answering a block is not blocked for them again
+            if input["stop_hook_active"] == true { reopened.clear() }
+            if (lines.is_empty() && look.is_empty() && reopened.is_empty()) || (input["stop_hook_active"] == true && look.is_empty() && st["blocked"] == key.as_str()) {
                 st["blocked"] = json!("");
                 for fp in decks.keys() { st["decks"][fp]["dirty"] = json!(false) }
                 save(dir, &s, &st);
@@ -404,7 +470,7 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             st["blocked"] = json!(key);
             save(dir, &s, &st);
             let part = |k: &str, l: &[String]| if l.is_empty() { None } else { Some(fill(&text(&t, k), &[("list", &l.join("\n"))])) };
-            let reason = [part("stop", &lines), part("look", &look)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+            let reason = [part("reopened", &reopened), part("stop", &lines), part("look", &look)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
             Out { stdout: format!("{}\n", json!({ "decision": "block", "reason": reason })), ..Out::quiet() }
         }
         _ => Out::quiet(),
@@ -659,6 +725,33 @@ mod tests {
         let mut st = json!({ "decks": {} }); st["decks"][&fp] = json!({ "from": 0, "page": null, "asked": [], "dirty": true, "worked": [0, 1, 2] }); save(&dir, "s1", &st);
         let o = handle(&ev("Stop", json!({})), &dir);
         assert!(o.stdout.contains("圖二的單位是什麼") && !o.stdout.contains("為什麼慢"), "{}", o.stdout);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_writer_does_not_grade_itself_cold() {
+        let dir = tmp("grade");
+        let md = dir.join("Demo_Slide.md");
+        let html = dir.join("Demo_Slide.html");
+        let md_doc = "---\nquestions:\n  - ask: \"為什麼慢\"\n    means: \"SECRET\"\n    page: 1\n    status: answered\nexcluded: []\n---\n# 很慢\n";
+        let html_doc = "<!doctype html><script type=\"application/json\" id=\"slide-questions\">\n{\"questions\": [{\"ask\": \"為什麼慢\", \"means\": \"$R_{pos}$\", \"page\": 1, \"status\": \"answered\"}], \"excluded\": []}\n</script>\n<section class=\"slide\">很慢</section>";
+        for (f, doc) in [(&md, md_doc), (&html, html_doc)] {
+            std::fs::write(f, doc).unwrap();
+            let fp = f.to_string_lossy().to_string();
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let fake = |p: &str| { assert!(!p.contains("SECRET") && !p.contains("R_{pos}"), "means reached the checker"); calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Some(r#"{"verdicts":[{"verdict":"not","quote":""}]}"#.to_string()) };
+            let mut st = json!({ "decks": {} }); st["decks"][&fp] = json!({ "from": 0, "asked": [], "dirty": true, "worked": [] }); save(&dir, "s1", &st);
+            let stop = |active: bool| handle_with(&ev("Stop", json!({ "stop_hook_active": active })), &dir, &fake);
+            let o = stop(false);
+            assert!(o.stdout.contains("\"decision\":\"block\"") && o.stdout.contains("為什麼慢"), "{}", o.stdout);
+            assert_eq!(std::fs::read_to_string(f).unwrap(), doc.replace("status: answered", "status: open").replace("\"answered\"", "\"open\""));
+            // marked answered again with the page unchanged: reopened without asking the checker, and no second block
+            std::fs::write(f, doc).unwrap();
+            assert_eq!(stop(true), Out::quiet());
+            assert!(std::fs::read_to_string(f).unwrap().contains("open"));
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+            let _ = std::fs::remove_file(dir.join("s1.json"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
