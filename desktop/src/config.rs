@@ -68,13 +68,13 @@ mod tests {
     fn shipped_values_are_the_ones_the_app_had() {
         let c = get();
         assert_eq!(c.github_client_id, "Ov23libbDrZ77FJNDo4L");
-        assert_eq!(c.update_repo, "ExoPulseHQ/aiwalk-system-setup-portal");
+        assert_eq!(c.update_repo, "ExoPulseHQ/aiwalk-harness-portal");
         assert_eq!(c.requests(), "ExoPulseHQ/exo-access-requests");
         assert_eq!(c.org(), "ExoPulseHQ");
         assert_eq!(c.cloudflare.zone, ".aiwalkcorp.com");
         assert_eq!(c.cloudflare.enroll, "enroll.aiwalkcorp.com");
         assert_eq!(c.cloudflare.team, "aiwalkcorp.cloudflareaccess.com");
         assert_eq!(c.vaults[0].repo, "ExoPulseHQ/exo-book");
-        assert_eq!(c.intern_repos, ["aiwalk-system-setup-portal", "exo-access-requests", "exo-book", "exo-papers"]);
+        assert_eq!(c.intern_repos, ["aiwalk-harness-portal", "exo-access-requests", "exo-book", "exo-papers"]);
     }
 }

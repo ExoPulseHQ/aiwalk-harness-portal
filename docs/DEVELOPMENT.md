@@ -8,7 +8,7 @@ and reach the lab machines through Cloudflare. It needs no gh and no cloudflared
 
 ## Install
 
-[Releases](https://github.com/ExoPulseHQ/aiwalk-system-setup-portal/releases/latest), then the file for your computer:
+[Releases](https://github.com/ExoPulseHQ/aiwalk-harness-portal/releases/latest), then the file for your computer:
 
 | Computer | File |
 |---|---|
