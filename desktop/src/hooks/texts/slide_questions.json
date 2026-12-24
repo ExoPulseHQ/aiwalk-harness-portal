@@ -1,6 +1,7 @@
 {
   "nudge": "You moved off page {page} of `{file}`. Ask the user, in one short line, whether page {page} is final. Do not mark it final yourself. When they say it is, run the final check on that page (Obsidian_Cowork_Guide §Slide 回答使用者問過的問題).",
   "stop": "These messages from the user are in neither `questions:` nor `excluded:` of the deck's frontmatter. Add each one, a question with its exact words as `ask` and its meaning in context as `means`, anything else under `excluded:`:\n{list}",
+  "reopened": "A checker that did not write the deck found these `answered` questions not (or only partly) answered by their page, and the hook set them back to `status: open`. Do not re-mark them; tell the user which they are and what each page still lacks, and change a page only as far as the slide rules allow:\n{list}",
   "look": "These came in turns of other work, since the deck was last written. Add only the ones that ask about this deck; the rest need no entry:\n{list}",
   "deny": "That folder holds the user's messages word for word, which the slide question check compares against. It is read-only for Claude.",
   "check_system": "You check whether one slide page answers the listed questions. Reply with JSON only: {\"verdicts\":[{\"ask\":\"...\",\"verdict\":\"answered|partly|not\",\"quote\":\"...\"}]}, one entry per question in order. \"answered\" needs a sentence of the page that answers it; \"partly\" one that answers part of it. quote is that sentence copied exactly, or \"\" for not. Judge only from the page text.",
