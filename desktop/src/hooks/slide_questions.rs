@@ -13,6 +13,9 @@
 //!   question is not plainly answered, two more runs vote and two of three decide (WALL, SCHEMA, VOTE).
 //! - Stop also checks every question marked `answered` with a `claude -p` that did not write the page, given the user's
 //!   words only, and sets the failed ones back to `open` in the deck (the writer does not grade itself).
+//! - A question the user ticked in the plugin's Questions panel carries `by: user`. It is the user's decision: no checker
+//!   grades it, a tool call that changes its status or drops the mark is put back (PreToolUse notes the ticks, PostToolUse
+//!   compares), and a tool call that writes the mark itself is denied.
 //! - Stop: only for a deck written since the last Stop, so work on something else is never held to a slide. The prompts of
 //!   the turns that wrote the deck must appear in its frontmatter, in a `questions:` entry's `ask` or in `excluded:`; one
 //!   that does not blocks the turn and is listed (GATE). The prompts of the turns in between are shown once with them, for
@@ -171,7 +174,7 @@ pub fn missing(prompts: &[String], entries: &[String]) -> Vec<String> {
 
 /// One `questions:` entry.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct Q { pub ask: String, pub means: String, pub page: Option<usize>, pub status: String }
+pub struct Q { pub ask: String, pub means: String, pub page: Option<usize>, pub status: String, pub by: String }
 
 fn unquote(v: &str) -> String {
     let v = v.trim();
@@ -188,6 +191,7 @@ pub fn questions(doc: &str) -> Vec<Q> {
             means: q["means"].as_str().unwrap_or("").to_string(),
             page: q["page"].as_u64().map(|p| p as usize).or_else(|| q["page"].as_str()?.trim().parse().ok()),
             status: q["status"].as_str().unwrap_or("open").to_string(),
+            by: q["by"].as_str().unwrap_or("").to_string(),
         }).filter(|q| !q.ask.is_empty()).collect();
     }
     let doc = doc.replace("\r\n", "\n");
@@ -202,7 +206,7 @@ pub fn questions(doc: &str) -> Vec<Q> {
         let Some(q) = out.last_mut() else { continue };
         let Some((k, v)) = t.split_once(':') else { continue };
         let v = unquote(v.split(" #").next().unwrap_or(""));
-        match k.trim() { "ask" => q.ask = v, "means" => q.means = v, "page" => q.page = v.parse().ok(), "status" => q.status = v, _ => {} }
+        match k.trim() { "ask" => q.ask = v, "means" => q.means = v, "page" => q.page = v.parse().ok(), "status" => q.status = v, "by" => q.by = v, _ => {} }
     }
     out.into_iter().filter(|q| !q.ask.is_empty()).collect()
 }
@@ -278,19 +282,70 @@ fn judge(text: &str, on: &[Q], said: &[String], ask: Checker) -> Option<Vec<(Str
     Some(vote(&runs))
 }
 
-/// The deck with the i-th `questions:` entry's `answered` set back to `open`.
-fn reopen(doc: &str, i: usize) -> Option<String> {
+/// Where the i-th `questions:` entry sits in the deck.
+fn entry_span(doc: &str, i: usize) -> Option<(usize, usize)> {
     let (start, end) = if is_html(doc) {
         let a = doc.find("id=\"slide-questions\"")?;
         (a, a + doc[a..].find("</script>")?)
     } else { (0, 4 + doc.get(4..)?.find("\n---")?) };
     let entry = fancy_regex::Regex::new(if is_html(doc) { r#""ask"\s*:"# } else { r#"(?m)^\s*-\s*ask:"# }).ok()?;
     let at: Vec<usize> = entry.find_iter(&doc[start..end]).flatten().map(|m| start + m.start()).collect();
-    let (a, b) = (*at.get(i)?, at.get(i + 1).copied().unwrap_or(end));
+    Some((*at.get(i)?, at.get(i + 1).copied().unwrap_or(end)))
+}
+
+/// The deck with the i-th `questions:` entry's `answered` set back to `open`.
+fn reopen(doc: &str, i: usize) -> Option<String> {
+    let (a, b) = entry_span(doc, i)?;
     let status = fancy_regex::Regex::new(r#"(status["']?\s*:\s*["']?)answered"#).ok()?;
     let c = status.captures(&doc[a..b]).ok()??;
     let (from, to) = (a + c.get(1)?.end(), a + c.get(0)?.end());
     Some(format!("{}open{}", &doc[..from], &doc[to..]))
+}
+
+/// The user's own ticks in a deck: ask to status.
+fn user_ticks(doc: &str) -> serde_json::Map<String, Value> {
+    questions(doc).into_iter().filter(|q| q.by == "user").map(|q| (q.ask, json!(q.status))).collect()
+}
+
+/// The deck with the i-th `questions:` entry at `status`, marked as the user's.
+fn set_tick(doc: &str, i: usize, status: &str) -> Option<String> {
+    let (a, b) = entry_span(doc, i)?;
+    let html = is_html(doc);
+    let re = |h: &str, m: &str| fancy_regex::Regex::new(if html { h } else { m }).ok();
+    let entry = re(r#",\s*"by"\s*:\s*"[^"]*""#, r"\n[ \t]+by:[^\r\n]*")?.replace_all(&doc[a..b], "").into_owned();
+    let status_re = re(r#""status"\s*:\s*"[^"]*""#, r"(?m)^([ \t]+)status:[^\r\n]*")?;
+    let c = status_re.captures(&entry).ok()??;
+    let m = c.get(0)?;
+    let new = if html { format!(r#""status": "{status}", "by": "user""#) } else { let pad = c.get(1)?.as_str(); format!("{pad}status: {status}\n{pad}by: user") };
+    Some(format!("{}{}{new}{}{}", &doc[..a], &entry[..m.start()], &entry[m.end()..], &doc[b..]))
+}
+
+/// Puts back every user tick the tool call just run changed or unmarked (one whose question is gone stays gone).
+/// Returns one line per question put back.
+fn keep_ticks(st: &mut Value, fp: &str) -> Vec<String> {
+    let Some(was) = st["ticks"].as_object_mut().and_then(|t| t.remove(fp)) else { return vec![] };
+    let Some(doc) = read_text(Path::new(fp)) else { return vec![] };
+    let (mut new, mut lines) = (doc.clone(), vec![]);
+    for (i, q) in questions(&doc).iter().enumerate() {
+        let Some(s) = was[&q.ask].as_str() else { continue };
+        if q.by == "user" && q.status == s { continue }
+        let Some(d) = set_tick(&new, i, s) else { continue };
+        new = d;
+        lines.push(format!("- {} page {} 「{}」: {s}", basename(fp), q.page.unwrap_or(0), short(&q.ask)));
+    }
+    if new != doc && std::fs::write(fp, new).is_err() { lines.clear() }
+    lines
+}
+
+/// Whether a tool call on these slides writes the user's mark itself: more marks after it than before.
+fn forges(input: &Value, slides: &[String]) -> bool {
+    let Ok(re) = fancy_regex::Regex::new(r#"\bby["'\\]*\s*:\s*["'\\]*user\b"#) else { return false };
+    let n = |s: &str| re.find_iter(s).flatten().count();
+    let of = |v: &Value| n(v.as_str().unwrap_or(""));
+    let ti = &input["tool_input"];
+    if input["tool_name"] == "Bash" { return of(&ti["command"]) > 0 }
+    if ti["content"].is_string() { return of(&ti["content"]) > slides.first().and_then(|f| read_text(Path::new(f))).map_or(0, |d| n(&d)) }
+    std::iter::once(ti).chain(ti["edits"].as_array().into_iter().flatten()).any(|e| of(&e["new_string"]) > of(&e["old_string"]))
 }
 
 /// `answered` is the writer's own claim: every such question is checked by a checker that did not write the page, and one
@@ -301,7 +356,7 @@ fn answer_checks(st: &mut Value, fp: &str, said: &[String], ask: Checker) -> Vec
     let Some(doc) = read_text(Path::new(fp)) else { return vec![] };
     let qs = questions(&doc);
     let key = |q: &Q| { let mut h = std::collections::hash_map::DefaultHasher::new(); (q.page.map(|p| page_text(&doc.replace("\r\n", "\n"), p)), &q.ask).hash(&mut h); format!("{:x}", h.finish()) };
-    let claimed: Vec<(usize, &Q)> = qs.iter().enumerate().filter(|(_, q)| q.status == "answered" && q.page.is_some()).collect();
+    let claimed: Vec<(usize, &Q)> = qs.iter().enumerate().filter(|(_, q)| q.status == "answered" && q.by != "user" && q.page.is_some()).collect();
     let mut pages: Vec<usize> = claimed.iter().filter(|(_, q)| st["decks"][fp]["verdict"][key(q)].is_null()).filter_map(|(_, q)| q.page).collect();
     pages.sort(); pages.dedup();
     let judged: Vec<(Vec<Q>, Option<Vec<(String, String)>>)> = std::thread::scope(|sc| {
@@ -335,8 +390,8 @@ fn final_checks(doc: &str, st: &mut Value, fp: &str, t: &Value, said: &[String],
     pages.sort(); pages.dedup();
     let mut lines = vec![];
     for p in pages {
-        let on: Vec<Q> = qs.iter().filter(|q| q.page == Some(p)).cloned().collect();
-        if !on.iter().all(|q| q.status == "final") { continue }
+        let on: Vec<Q> = qs.iter().filter(|q| q.page == Some(p) && q.by != "user").cloned().collect();
+        if on.is_empty() || !on.iter().all(|q| q.status == "final") { continue }
         let text = page_text(doc, p);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (&text, on.iter().map(|q| &q.ask).collect::<Vec<_>>()).hash(&mut h);
@@ -378,8 +433,22 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
                 "Bash" => fancy_regex::Regex::new(r"\b(rm|mv|cp|tee|truncate|dd|python3?|perl|ruby|node)\b|>|\bsed\b[^|;&]*\s-i").map(|r| r.is_match(&ti).unwrap_or(true)).unwrap_or(true),
                 _ => false,
             };
-            if !ti.contains(FOLDER) || !writes { return Out::quiet() }
-            let reason = text(&t, "deny");
+            if !writes { return Out::quiet() }
+            let reason = if ti.contains(FOLDER) { text(&t, "deny") } else {
+                let fp = input["tool_input"]["file_path"].as_str().unwrap_or("");
+                let slides = if input["tool_name"] == "Bash" {
+                    bash_slides(input["tool_input"]["command"].as_str().unwrap_or(""), Path::new(input["cwd"].as_str().unwrap_or(".")))
+                } else if basename(fp).ends_with("_Slide.md") || basename(fp).ends_with("_Slide.html") { vec![fp.to_string()] } else { vec![] };
+                if slides.is_empty() { return Out::quiet() }
+                if !forges(input, &slides) {
+                    let mut st = state(dir, &s);
+                    for f in &slides { st["ticks"][f] = json!(read_text(Path::new(f)).map(|d| user_ticks(&d)).unwrap_or_default()) }
+                    let _ = std::fs::create_dir_all(dir);
+                    save(dir, &s, &st);
+                    return Out::quiet()
+                }
+                text(&t, "forged")
+            };
             Out { stdout: format!("{}\n", json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } })), ..Out::quiet() }
         }
         "PostToolUse" if input["tool_name"] == "Bash" => {
@@ -391,6 +460,8 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             let mut st = state(dir, &s);
             let mut reports = vec![];
             for fp in &fps {
+                let kept = keep_ticks(&mut st, fp);
+                if !kept.is_empty() { reports.push(fill(&text(&t, "kept"), &[("list", &kept.join("\n"))])) }
                 let Some(doc) = read_text(Path::new(fp)).map(|d| d.replace("\r\n", "\n")) else { continue };
                 touch(&mut st, fp, prompts(dir, &s).len());
                 let r = final_checks(&doc, &mut st, fp, &t, &prompts(dir, &s), ask);
@@ -404,8 +475,9 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
             let ti = &input["tool_input"];
             let fp = ti["file_path"].as_str().unwrap_or("");
             if !(basename(fp).ends_with("_Slide.md") || basename(fp).ends_with("_Slide.html")) { return Out::quiet() }
-            let Some(doc) = read_text(Path::new(fp)).map(|d| d.replace("\r\n", "\n")) else { return Out::quiet() };
             let mut st = state(dir, &s);
+            let kept = keep_ticks(&mut st, fp);
+            let Some(doc) = read_text(Path::new(fp)).map(|d| d.replace("\r\n", "\n")) else { return Out::quiet() };
             touch(&mut st, fp, prompts(dir, &s).len());
             // where the edit landed: the line Claude Code reports in its patch, else the first place the new text appears
             let line = input["tool_response"]["structuredPatch"].as_array().and_then(|h| h.first()?["newStart"].as_u64());
@@ -427,7 +499,8 @@ pub fn handle_with(input: &Value, dir: &Path, ask: Checker) -> Out {
                 }
                 d["page"] = json!(p);
             }
-            let report = final_checks(&doc, &mut st, fp, &t, &prompts(dir, &s), ask);
+            let mut report = final_checks(&doc, &mut st, fp, &t, &prompts(dir, &s), ask);
+            if !kept.is_empty() { report = format!("{}\n\n{report}", fill(&text(&t, "kept"), &[("list", &kept.join("\n"))])).trim_end().to_string() }
             if !report.is_empty() {
                 let before = serde_json::from_str::<Value>(&out.stdout).ok().and_then(|v| v["hookSpecificOutput"]["additionalContext"].as_str().map(str::to_string));
                 let ctx = before.map_or(report.clone(), |b| format!("{b}\n\n{report}"));
@@ -750,6 +823,51 @@ mod tests {
             assert_eq!(stop(true), Out::quiet());
             assert!(std::fs::read_to_string(f).unwrap().contains("open"));
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+            let _ = std::fs::remove_file(dir.join("s1.json"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cold case: a tick made by the user is graded by nobody, survives a call that undoes it, and cannot be written by Claude.
+    #[test]
+    fn the_users_tick_stays_cold() {
+        let dir = tmp("ticks");
+        let md = "---\nquestions:\n  - ask: \"為什麼慢\"\n    page: 1\n    status: answered\n    by: user\n  - ask: \"多慢\"\n    page: 1\n    status: final\n    by: user\n---\n# 很慢\n";
+        let html = "<!doctype html><script type=\"application/json\" id=\"slide-questions\">\n{\"questions\": [{\"ask\": \"為什麼慢\", \"page\": 1, \"status\": \"answered\", \"by\": \"user\"}, {\"ask\": \"多慢\", \"page\": 1, \"status\": \"final\", \"by\": \"user\"}], \"excluded\": []}\n</script>\n<section class=\"slide\">很慢</section>";
+        let none = |_: &str| -> Option<String> { panic!("the user's tick went to the checker") };
+        let unmark = |d: &str, n: usize| d.replacen("\n    by: user", "", n).replacen(", \"by\": \"user\"", "", n);
+        for (name, doc) in [("Demo_Slide.md", md), ("Demo_Slide.html", html)] {
+            let f = dir.join(name);
+            let fp = f.to_string_lossy().to_string();
+            let read = || std::fs::read_to_string(&f).unwrap();
+            let call = |k: &str, tool: &str, ti: Value| handle_with(&ev(k, json!({ "tool_name": tool, "cwd": dir.to_string_lossy(), "tool_input": ti })), &dir, &none);
+            // status changed, mark dropped, both: the deck comes back exactly as it was
+            for bad in [doc.replace("answered", "open").replace("final", "open"), unmark(doc, 2), unmark(&doc.replace("final", "open"), 2)] {
+                for (tool, ti) in [("Edit", json!({ "file_path": fp, "old_string": "x", "new_string": "很慢" })), ("Bash", json!({ "command": format!("python3 fix.py {name}") }))] {
+                    std::fs::write(&f, doc).unwrap();
+                    assert_eq!(call("PreToolUse", tool, ti.clone()), Out::quiet());
+                    std::fs::write(&f, &bad).unwrap();
+                    let o = call("PostToolUse", tool, ti.clone());
+                    assert_eq!(read(), doc, "{tool}");
+                    let said = serde_json::from_str::<Value>(&o.stdout).unwrap()["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_string();
+                    assert!(said.contains("「多慢」: final"), "{said}");
+                }
+            }
+            assert_eq!(handle_with(&ev("Stop", json!({})), &dir, &none), Out::quiet());
+            assert_eq!(read(), doc);
+            // the user unticks between two of Claude's calls: that stands
+            let open = unmark(&doc.replace("answered", "open"), 1);
+            std::fs::write(&f, &open).unwrap();
+            let ti = json!({ "file_path": fp, "old_string": "x", "new_string": "很慢" });
+            call("PreToolUse", "Edit", ti.clone()); call("PostToolUse", "Edit", ti);
+            assert_eq!(read(), open);
+            // Claude writing the mark itself
+            let denied = |tool: &str, ti: Value| call("PreToolUse", tool, ti).stdout.contains("deny");
+            assert!(denied("Edit", json!({ "file_path": fp, "old_string": "status: open", "new_string": "status: answered\n    by: user" })));
+            assert!(denied("Write", json!({ "file_path": fp, "content": doc })));
+            assert!(denied("Bash", json!({ "command": format!("python3 -c '{{\"by\": \"user\"}}' {name}") })));
+            assert!(!denied("Write", json!({ "file_path": fp, "content": open })), "keeping a mark that is there");
+            assert!(!denied("Edit", json!({ "file_path": "/x/notes.md", "old_string": "", "new_string": "by: user" })), "not a slide");
             let _ = std::fs::remove_file(dir.join("s1.json"));
         }
         let _ = std::fs::remove_dir_all(&dir);
