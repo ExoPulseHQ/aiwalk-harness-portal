@@ -5,5 +5,6 @@
   "new_doc_deny": "⛔ 新建 vault 檔案 `{files}` 被擋下（第一次）。規則（exopulse-dev skill §Step 2）：建檔前必須用 AskUserQuestion 向使用者確認 (1) 文件類型（Summary / Detail / Slide .md|.html / Report 技術|學術 / 主幹 / folder note / 圖檔·PDF 等附件的歸檔位置）與 (2) 歸屬主幹 primary log。就算你覺得答案顯而易見也要問。問完、依答案定好檔名後綴與資料夾後，再執行一次同一動作即放行。適用所有副檔名與所有工具（Write、Bash cp/mv/touch/tee/>/python open）；不要改走別的工具繞過。",
   "untyped_reminder": "⚠ `{file}` 沒有文件類型（System/vault_rules.json）：檔名沒有類型後綴，frontmatter 也沒有可判斷類型的欄位，所以不會觸發任何寫作規範檢查。\n  動筆前先用 AskUserQuestion 跟使用者確認它屬於哪一型（Summary／Detail／Slide／Report 技術或學術／主幹／folder note），再依類型改檔名後綴、補 frontmatter（Summary 與 Report 必帶 `parent_log`，Report 另帶 `report_type`），並更新所有連到它的 wikilink。不要沿用文件內文的自我描述當類型。",
   "guessed_reminder": "⚠ `{file}` 沒有類型後綴，vault_rules.json 依 frontmatter 猜它是 {type}。照 {type} 的規範寫，並向使用者確認是否把檔名改成對應後綴。",
-  "star_deny": "⛔ `{file}` 的 ★ 一句話結論有 {n} 字，超過三行（120 字）。只留答案與最關鍵的一兩個數字，其他結果寫進下面各段，再寫一次。"
+  "star_deny": "⛔ `{file}` 的 ★ 一句話結論有 {n} 字，超過三行（120 字）。只留答案與最關鍵的一兩個數字，其他結果寫進下面各段，再寫一次。",
+  "star_figure_deny": "⛔ `{file}` 的 ★ 一句話結論下方沒有主圖。Summary、Detail 與 Report 的 ★ 行下面必須緊接一張交代全文的圖：`![[圖檔.png]]` 或 Mermaid 圖，中間只能有空行；圖下再寫一句圖說。先用既有的圖；沒有合適的圖就畫架構圖或流程圖，新增圖檔前照規定先問使用者。不要放無關的圖充數。補好圖再寫一次。"
 }
