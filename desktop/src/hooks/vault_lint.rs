@@ -31,7 +31,7 @@ const RULES: &[(&str, bool, bool)] = &[
     // Summary skeleton (Cowork Guide §Summary 的骨架)
     ("SK1", false, false),   // a ## heading that is not a question
     ("SK2", false, false),   // a correction appended instead of the text rewritten
-    ("SK4", false, true),    // no main figure between the star line and the first ##
+    ("SK4", true, true),     // no main figure right under the star line (required since 2027-01-01)
     ("SK5", false, false),   // logistics (paths, hashes, IPs, run status) outside the data section
     ("SK6", false, false),   // a prose paragraph over 100 CJK characters in a question section
 ];
@@ -72,7 +72,7 @@ re! {
     SK5 = r"~/[\w.-]|/home/\w|/media/\w|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|跑中|排隊中|PGID|job id";
     URL = r"https?://\S+";
     NOT_PROSE = r"^\s*([-*+>|!<#]|\d+\.)";
-    FIGURE = r"!\[\[|!\[[^\]]*\]\(|```mermaid";
+    FIGURE = r"(?m)^> \*\*★[^\n]*\n(?:>[^\n]*\n)*\s*(?:!\[|```mermaid)";
     NAV = r"^#\s+目錄\s*Navigation Index";
 }
 
@@ -223,12 +223,11 @@ fn lint(base: &str, text: &str, vault: &Vault, primary: bool) -> Vec<Hit> {
 /// The SK rules. Reference and operation Summaries keep tables, steps and paths in the body (Guide: summary_type).
 fn skeleton(lines: &[&str], prep: &[Prepared], fm_end: usize, fm: &str, add: &mut impl FnMut(usize, &'static str, String)) {
     let explains = !has(&PLAIN_TYPE, fm);
-    let (mut sec, mut first_h2) = ("", None);
+    let mut sec = "";
     for (i, l) in lines.iter().enumerate().skip(fm_end) {
         if prep[i].1 { continue }
         if let Some(h) = l.strip_prefix("## ") {
             sec = py_strip(h);
-            first_h2.get_or_insert(i);
             if explains && !has(&FIXED_SEC, sec) && !has(&QUESTION, sec) {
                 add(i + 1, "SK1", "(warn) heading is not a question: explanatory Summaries use the developer's question".into());
             }
@@ -253,8 +252,8 @@ fn skeleton(lines: &[&str], prep: &[Prepared], fm_end: usize, fm: &str, add: &mu
             add(i + 1, "SK6", "(warn) paragraph over 100 characters: after the answer, write the steps and evidence as bullets or a > callout".into());
         }
     }
-    if !has(&FIGURE, &lines[fm_end..first_h2.unwrap_or(lines.len())].join("\n")) {
-        add(1, "SK4", "(warn) no main figure below the star line (suggested, not required)".into());
+    if !has(&FIGURE, &lines[fm_end..].join("\n")) {
+        add(1, "SK4", "no main figure right under the star line (required)".into());
     }
 }
 
@@ -380,9 +379,12 @@ mod tests {
         let t = format!("---\nparent_log: x\n---\n# T\n## 做法\n{long}\n**12/20 更正** 在 ~/work\n## 待辦\n{long}\n開發者 Developer：劉智翔、某人（A）");
         let h = lint("X_Summary.md", &t, &v, false);
         assert_eq!(ids(&h), [(1, "L6"), (1, "L6"), (1, "SK4"), (5, "SK1"), (6, "SK6"), (7, "SK2"), (7, "SK5"), (10, "L5")]);
-        assert!(h.iter().all(|h| h.error == (h.id == "L5")));
+        assert!(h.iter().all(|h| h.error == matches!(h.id, "L5" | "SK4")));
         let t = t.replace("parent_log: x", "summary_type: reference");
         assert_eq!(ids(&lint("X_Summary.md", &t, &v, false)), [(1, "L10"), (1, "L6"), (1, "L6"), (1, "SK4"), (7, "SK2"), (10, "L5")]);
+        let sk4 = |body: &str| lint("X_Summary.md", body, &v, false).iter().any(|h| h.id == "SK4" && h.error);
+        assert!(!sk4("# T\n> **★ 結論**：甲\n> 乙\n\n![[a.png]]") && !sk4("> **★ 結論**\n```mermaid\n```"));
+        assert!(sk4("> **★ 結論**\n\n甲\n\n![[a.png]]"), "the figure is not right under the star line");
         assert!(lint("X_Summary.md", &format!("---\nparent_log: x\n---\n{}", "字".repeat(2501)), &v, false).iter().any(|h| h.id == "L6" && h.error));
     }
 
