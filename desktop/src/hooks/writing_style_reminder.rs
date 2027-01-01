@@ -490,6 +490,9 @@ fn hook(stdin: &[u8]) -> R<String> {
         if let Some(n) = written.iter().flat_map(|w| w.lines()).filter(|l| l.starts_with("> **★")).map(star_len).find(|&n| n > STAR_MAX) {
             return Ok(exo_core::root_guard::deny_json(&fill(&super::text(&texts, "star_deny"), &[("file", base), ("n", &n.to_string())])) + "\n");
         }
+        if loses_star_figure(tool, &ti, &abspath(&join(&cwd, &fp)))? {
+            return Ok(exo_core::root_guard::deny_json(&fill(&super::text(&texts, "star_figure_deny"), &[("file", base)])) + "\n");
+        }
     }
     let reminder = || fill(&super::text(&texts, "reminder"), &[("file", base)]);
     if re(r"_Report\.(md|html)$").is_match(base).unwrap_or(false) {
@@ -511,6 +514,33 @@ fn star_len(line: &str) -> usize {
     let body = line.split_once('：').map_or(line, |(_, b)| b);
     let shown = re(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]").replace_all(body, "$1").replace("**", "");
     shown.trim().chars().count()
+}
+
+/// A ★ line has its main figure: an image embed, a Markdown image or a Mermaid block is the first thing under it
+/// (blank lines and the rest of the quote block between them are fine). Text without a ★ line has nothing to show.
+fn star_has_figure(text: &str) -> bool {
+    let mut lines = text.lines().skip_while(|l| !l.starts_with("> **★"));
+    if lines.next().is_none() { return true }
+    lines.find(|l| !l.trim().is_empty() && !l.starts_with('>')).is_some_and(|l| {
+        let l = l.trim_start();
+        l.starts_with("![[") || l.starts_with("![") && l.contains("](") || l.starts_with("```mermaid")
+    })
+}
+
+/// Whether this call leaves the ★ line without its figure: a whole-file Write, or an Edit that touches the ★ line or
+/// takes the figure away. An edit elsewhere in an old document that never had a figure passes.
+fn loses_star_figure(tool: &str, ti: &Value, path: &str) -> R<bool> {
+    if tool == "Write" { return Ok(!star_has_figure(&or_str(&[ti.get("content")])?)) }
+    let Ok(before) = std::fs::read_to_string(path) else { return Ok(false) };   // the edit itself will fail
+    let (before, mut after) = (before.replace("\r\n", "\n"), before.replace("\r\n", "\n"));
+    let one = [ti.clone()];
+    for e in ti.get("edits").and_then(Value::as_array).map_or(&one[..], |v| &v[..]) {
+        let (old, new) = (or_str(&[e.get("old_string")])?, or_str(&[e.get("new_string")])?);
+        if old.is_empty() { continue }
+        after = if truthy(e.get("replace_all")) { after.replace(&old, &new) } else { after.replacen(&old, &new, 1) };
+    }
+    let star = |t: &str| t.lines().find(|l| l.starts_with("> **★")).map(String::from);
+    Ok(!star_has_figure(&after) && (star_has_figure(&before) || star(&before) != star(&after)))
 }
 
 fn deny(texts: &Value, names: &[&str]) -> String {
@@ -551,6 +581,44 @@ mod tests {
         assert!(call("MultiEdit", serde_json::json!({"file_path":f,"edits":[{"old_string":"x","new_string":long}]})).contains("\"deny\""));
         assert!(!call("Edit", serde_json::json!({"file_path":f,"old_string":"x","new_string":short})).contains("\"deny\""));
         assert!(!call("Edit", serde_json::json!({"file_path":"/tmp/vault/notes.md","old_string":"x","new_string":long})).contains("\"deny\""));
+    }
+
+    /// Cold start: a ★ line without a figure right under it is refused, and only when this call is what leaves it so.
+    #[test]
+    fn star_without_figure_denied_cold() {
+        let dir = std::env::temp_dir().join(format!("star_figure_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let star = "> **★ 一句話結論**：短結論。";
+        let denied = |tool: &str, input: serde_json::Value| {
+            let p = serde_json::json!({"hook_event_name":"PreToolUse","session_id":"cold","cwd":"/tmp","tool_name":tool,"tool_input":input});
+            let out = run(p.to_string().as_bytes()).stdout;
+            let v: Value = serde_json::from_str(&out).unwrap_or_default();   // the reason is \u-escaped in the raw text
+            let h = &v["hookSpecificOutput"];
+            h["permissionDecision"] == "deny" && h["permissionDecisionReason"].as_str().is_some_and(|r| r.contains("主圖"))
+        };
+        let write = |name: &str, under: &str| denied("Write", serde_json::json!({"file_path":format!("/tmp/vault/{name}"),"content":format!("# T\n\n{star}\n\n{under}\n")}));
+        for name in ["A_Summary.md", "A_Detail.md", "A_Report.md"] {
+            assert!(write(name, "## 為什麼？\n\n![[late.png]]"), "{name}");
+            assert!(write(name, "一段文字。\n\n![[late.png]]"), "{name}");
+            assert!(!write(name, "![[fig.png]]"), "{name}");
+        }
+        assert!(!write("A_Summary.md", "![alt](fig.png)"));
+        assert!(!write("A_Summary.md", "```mermaid\nflowchart LR\n```"));
+        assert!(!write("A_Summary.md", "> 第二行引言\n\n![[fig.png]]"));
+        assert!(!write("notes.md", "## 為什麼？"));
+        assert!(!denied("Write", serde_json::json!({"file_path":"/tmp/vault/A_Summary.md","content":"# no star line\n"})));
+
+        let file = |name: &str, body: String| { let f = dir.join(name); std::fs::write(&f, body).unwrap(); f.to_string_lossy().into_owned() };
+        let edit = |f: &str, old: &str, new: &str| denied("Edit", serde_json::json!({"file_path":f,"old_string":old,"new_string":new}));
+        let old_doc = file("Old_Summary.md", format!("{star}\n\n## 為什麼？\n\n內文\n"));
+        assert!(!edit(&old_doc, "內文", "改過的內文"));                       // an old document stays editable
+        assert!(edit(&old_doc, "短結論", "新結論"));                         // the ★ line is touched
+        assert!(!edit(&old_doc, star, &format!("{star}\n\n![[fig.png]]")));
+        let good = file("Good_Summary.md", format!("{star}\r\n\r\n![[fig.png]]\r\n\r\n## 為什麼？\r\n"));
+        assert!(!edit(&good, "短結論", "新結論"));
+        assert!(edit(&good, "![[fig.png]]", ""));                            // the figure is taken away
+        assert!(denied("MultiEdit", serde_json::json!({"file_path":good,"edits":[{"old_string":"短結論","new_string":"新結論"},{"old_string":"![[fig.png]]","new_string":"字"}]})));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

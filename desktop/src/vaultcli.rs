@@ -30,6 +30,9 @@ Usage
     aiwalk-setup vault ssh-setup [--check]      the app's "Set up connections": the machines of System/vault_rules.json
                                                 into ~/.ssh/config; --check prints current, missing or nothing
     aiwalk-setup vault count <file>...          per file: CJK characters, lines, path (the writing rules' length budget)
+    aiwalk-setup vault lint [--changed] [--strict] [--primary] <file>...
+                                                the writing rules' hits in each file (--changed: only what differs from
+                                                the last commit); exit 1 on an error, with --strict on any hit
     aiwalk-setup vault manifest | owner | plan | assemble | push | clone | pull
                                                 the repo split; give one a wrong argument for its own usage
 
@@ -592,6 +595,7 @@ pub fn main(a: &[String]) {
                 println!("{cjk} {lines}  {f}");
             }
         }
+        Some("lint") => std::process::exit(crate::hooks::vault_lint::cli(&vault, &a[1..])),
         Some("ssh-setup") => std::process::exit(crate::machines::setup_cli(&vault, a.get(1).map(String::as_str) == Some("--check"))),
         Some("manifest") => manifest(&vault),
         Some("owner") => owner_cli(&vault, &a[1..]),
